@@ -1,0 +1,16 @@
+[
+  {
+    "status": "accepted",
+    "runtime": "3 ms",
+    "memory": "47.6 MB",
+    "testCases": {
+      "passed": 59,
+      "total": 59
+    },
+    "problemName": "Surrounded Regions",
+    "code": "class Solution {\n    public void dfs(char[][] board,int[] start,boolean[][] vist){\n        int i = start[0];\n        int j = start[1];\n        vist[i][j] = true;\n        int[][] child = {{i,j-1},{i,j+1},{i-1,j},{i+1,j}};\n        for(int k=0;k<child.length;k++){\n            i = child[k][0];\n            j = child[k][1];\n            if(i>=0 && j>=0 && i<board.length && j<board[0].length && !vist[i][j] && board[i][j]=='O'){\n                dfs(board,new int[]{i,j},vist);\n            }\n        }\n    }\n    public void solve(char[][] board) {\n        int m = board.length;\n        int n = board[0].length;\n        boolean vist[][] = new boolean[m][n];\n        for(int i=0;i<m;i++){\n            for(int j=0;j<n;j++){\n                if(i==0 || i==m-1 || j==0 || j==n-1){\n                    if(board[i][j]=='O')\n                    dfs(board, new int[]{i,j},vist);\n                }\n            }\n        }\n        for(int i=0;i<m;i++){\n            for(int j=0;j<n;j++){\n                if(!vist[i][j] && board[i][j]=='O'){\n                    board[i][j]='X';\n                }\n            }\n        }\n    }\n}",
+    "language": "Java",
+    "timestamp": "2026-02-22T18:37:05.000Z",
+    "receivedAt": "2026-02-22T18:41:25.907Z"
+  }
+]

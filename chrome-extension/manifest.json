@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "LeetCode Submission Tracker",
+  "version": "1.0",
+  "description": "Tracks LeetCode submissions and sends data to server",
+  "permissions": ["storage", "activeTab", "notifications"],
+  "host_permissions": ["https://leetcode.com/*"],
+  "content_scripts": [
+    {
+      "matches": ["https://leetcode.com/problems/*"],
+      "js": ["content.js"]
+    },
+    {
+      "matches": ["https://leetcode.com/problems/*/submissions/*"],
+      "js": ["content.js"]
+    },
+    {
+      "matches": ["file://*/*test.html"],
+      "js": ["content.js"]
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "options_page": "options.html"
+}

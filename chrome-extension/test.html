@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>LeetCode Tracker Test</title>
+</head>
+<body>
+    <h1>LeetCode Submission Tracker Test</h1>
+    <p>This is a test page to verify the extension is working.</p>
+
+    <button id="testSuccess">Test Success Submission</button>
+    <button id="testFailure">Test Failed Submission</button>
+
+    <div id="result"></div>
+
+    <script>
+        document.getElementById('testSuccess').addEventListener('click', () => {
+            // Simulate a successful submission result
+            const resultDiv = document.createElement('div');
+            resultDiv.innerHTML = '<div>Accepted</div><div>All tests passed</div>';
+            resultDiv.style.color = 'green';
+            resultDiv.style.fontSize = '20px';
+            document.getElementById('result').appendChild(resultDiv);
+        });
+
+        document.getElementById('testFailure').addEventListener('click', () => {
+            // Simulate a failed submission result
+            const resultDiv = document.createElement('div');
+            resultDiv.innerHTML = '<div>Wrong Answer</div>';
+            resultDiv.style.color = 'red';
+            resultDiv.style.fontSize = '20px';
+            document.getElementById('result').appendChild(resultDiv);
+        });
+    </script>
+</body>
+</html>
