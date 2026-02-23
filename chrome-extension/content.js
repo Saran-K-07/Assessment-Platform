@@ -38,8 +38,8 @@ function detectSubmissionResult() {
       }
     }
 
-    // Fallback: check entire page for common success/failure text
-    const allElements = document.querySelectorAll('*');
+    // Fallback: check entire page for common success/failure text (excluding style/script elements)
+    const allElements = document.querySelectorAll('*:not(style):not(script)');
     for (const element of allElements) {
       const text = element.textContent.trim();
       if (text === 'Accepted' || text === 'Success') {
@@ -59,20 +59,9 @@ function detectSubmissionResult() {
   });
 }
 
-// Function to extract data directly from submissions detail page
-function extractFromSubmissionsPage() {
-  console.log('LeetCode Tracker: extractFromSubmissionsPage called');
-  // Extract submission ID from URL - updated for new URL pattern
-  const urlMatch = window.location.pathname.match(/\/submissions\/(\d+)\//);
-  console.log('LeetCode Tracker: URL pathname for matching:', window.location.pathname);
-  console.log('LeetCode Tracker: URL match result:', urlMatch);
-  if (!urlMatch) {
-    console.log('LeetCode Tracker: Could not extract submission ID from URL');
-    return;
-  }
-
-  const submissionId = urlMatch[1];
-  console.log('LeetCode Tracker: Extracted submission ID:', submissionId);
+// Function to extract data from submissions detail page
+function extractFromSubmissionsPage(submissionId, callback) {
+  console.log('LeetCode Tracker: extractFromSubmissionsPage called with ID:', submissionId);
 
   // Extract problem name from URL
   const problemMatch = window.location.pathname.match(/\/problems\/([^\/]+)/);
@@ -140,44 +129,28 @@ function extractFromSubmissionsPage() {
 
       const submissionData = {
         status,
-        runtime: details.runtimeDisplay,
-        memory: details.memoryDisplay,
+        runtime: details.runtimeDisplay || 'N/A',
+        memory: details.memoryDisplay || 'N/A',
         testCases: {
-          passed: details.totalCorrect,
-          total: details.totalTestcases
+          passed: details.totalCorrect || 0,
+          total: details.totalTestcases || 0
         },
         problemName,
-        code: details.code,
-        language: details.lang.verboseName,
+        code: details.code || '',
+        language: details.lang ? details.lang.verboseName : 'Unknown',
         timestamp: new Date(details.timestamp * 1000).toISOString()
       };
 
       console.log('LeetCode Tracker: Extracted submission data from API');
-
-      // Send to background script
-      chrome.runtime.sendMessage({
-        type: 'submissionData',
-        data: submissionData
-      });
-
-      // Store locally if accepted
-      if (status === 'accepted' && problemName) {
-        chrome.storage.local.get(['solvedProblems'], (result) => {
-          const solved = result.solvedProblems || [];
-          if (!solved.includes(problemName)) {
-            solved.push(problemName);
-            chrome.storage.local.set({ solvedProblems: solved });
-          }
-        });
-      }
-
-      console.log('LeetCode Tracker: Data sent successfully from submissions page');
+      callback(submissionData);
     } else {
       console.log('LeetCode Tracker: No submission details found in API response');
+      callback(null);
     }
   })
   .catch(error => {
     console.error('LeetCode Tracker: Error fetching submission details:', error);
+    callback(null);
   });
 }
 
@@ -217,44 +190,519 @@ function extractProblemName() {
   return 'Unknown Problem';
 }
 
-// Main monitoring function using MutationObserver
+// DOM utility functions
+function $x(xpath) {
+  const snapshot = document.evaluate(
+    xpath,
+    document,
+    null,
+    XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,
+    null
+  );
+  return [...Array(snapshot.snapshotLength)].map((_, i) => snapshot.snapshotItem(i));
+}
+
+function waitForElement(selector) {
+  return new Promise(resolve => {
+    const element = document.querySelector(selector);
+    if (element) {
+      return resolve(element);
+    }
+
+    const observer = new MutationObserver(() => {
+      const element = document.querySelector(selector);
+      if (element) {
+        resolve(element);
+        observer.disconnect();
+      }
+    });
+
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+    });
+  });
+}
+
+function waitForElementsByXpath(xpath) {
+  return new Promise(resolve => {
+    const elements = $x(xpath);
+    if (elements.length) {
+      return resolve(elements);
+    }
+
+    const observer = new MutationObserver(() => {
+      const elements = $x(xpath);
+      if (elements.length) {
+        resolve(elements);
+        observer.disconnect();
+      }
+    });
+
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+    });
+  });
+}
+
+// Function to reset code using LeetCode's reset button
+async function resetCode() {
+  console.log('LeetCode Tracker: Attempting to reset code using reset button');
+
+  try {
+    // Wait for the reset button (using 2023 icon paths, may need update for 2026)
+    const resetIconPath1 = 'M5.725 9.255h2.843a1 1 0 110 2H3.2a1 1 0 01-1-1V4.887a1 1 0 012 0v3.056l2.445-2.297a9.053 9.053 0 11-2.142 9.415 1 1 0 011.886-.665 7.053 7.053 0 1010.064-8.515 7.063 7.063 0 00-8.417 1.202L5.725 9.255z';
+    const resetIconPath2 = 'M40 224c-13.3 0-24-10.7-24-24V56c0-13.3 10.7-24 24-24s24 10.7 24 24v80.1l20-23.5C125 63.4 186.9 32 256 32c123.7 0 224 100.3 224 224s-100.3 224-224 224c-50.4 0-97-16.7-134.4-44.8c-10.6-8-12.7-23-4.8-33.6s23-12.7 33.6-4.8C179.8 418.9 216.3 432 256 432c97.2 0 176-78.8 176-176s-78.8-176-176-176c-54.3 0-102.9 24.6-135.2 63.4l-.1 .2 0 0L93.1 176H184c13.3 0 24 10.7 24 24s-10.7 24-24 24H40z';
+
+    const [resetButton] = await waitForElementsByXpath(
+      `//*[@id="editor"]//button[.//*[(@d="${resetIconPath1}" or @d="${resetIconPath2}")]]`
+    );
+
+    if (!resetButton) {
+      console.log('LeetCode Tracker: Reset button not found');
+      return;
+    }
+
+    console.log('LeetCode Tracker: Found reset button, clicking...');
+    resetButton.click();
+
+    // Wait a bit for dialog
+    await new Promise(resolve => setTimeout(resolve, 300));
+
+    // Find and click confirm button
+    const message = 'Your current code will be discarded and reset to the default code!';
+    const [confirmButton] = await waitForElementsByXpath(
+      `//*[@role="dialog" and contains(., "${message}")]//button[contains(., "Confirm")]`
+    );
+
+    if (confirmButton) {
+      console.log('LeetCode Tracker: Found confirm button, clicking...');
+      confirmButton.click();
+      console.log('LeetCode Tracker: Code reset successfully');
+    } else {
+      console.log('LeetCode Tracker: Confirm button not found');
+    }
+
+  } catch (error) {
+    console.error('LeetCode Tracker: Error resetting code:', error);
+  }
+}
+
+// Function to hide distracting elements
+function hideDistractingElements() {
+  console.log('LeetCode Tracker: Starting to hide distracting elements');
+
+  // Function to hide elements
+  const hideElements = () => {
+    let hiddenCount = 0;
+
+    // Hide Premium badge
+    const premiumBadges = document.querySelectorAll('span');
+    premiumBadges.forEach(badge => {
+      if (badge.textContent.trim() === 'Premium' && badge.classList.contains('display-none') && badge.style.display !== 'none') {
+        badge.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    // Hide Stopwatch button
+    const stopwatchButtons = document.querySelectorAll('[aria-label="Stopwatch"]');
+    stopwatchButtons.forEach(button => {
+      if (button.style.display !== 'none') {
+        button.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    // Hide Invite button
+    const inviteButtons = document.querySelectorAll('[aria-label="Invite"]');
+    inviteButtons.forEach(button => {
+      if (button.style.display !== 'none') {
+        button.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    // Hide Settings button
+    const settingsButton = document.getElementById('nav-setting-btn');
+    if (settingsButton && settingsButton.style.display !== 'none') {
+      settingsButton.style.setProperty('display', 'none', 'important');
+      hiddenCount++;
+    }
+
+    // Hide Daily Question button
+    const dailyQuestionButtons = document.querySelectorAll('[aria-label="Daily Question"]');
+    dailyQuestionButtons.forEach(button => {
+      if (button.style.display !== 'none') {
+        button.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    // Hide Layout manager button
+    const layoutButton = document.getElementById('qd-layout-manager-btn');
+    if (layoutButton && layoutButton.style.display !== 'none') {
+      layoutButton.style.setProperty('display', 'none', 'important');
+      hiddenCount++;
+    }
+
+    // Hide Ask Leet buttons
+    const askLeetButtons = document.querySelectorAll('[aria-label="Ask Leet"]');
+    askLeetButtons.forEach(button => {
+      if (button.style.display !== 'none') {
+        button.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    // Hide Note buttons
+    const noteButtons = document.querySelectorAll('[aria-label="Note"]');
+    noteButtons.forEach(button => {
+      if (button.style.display !== 'none') {
+        button.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    // Hide Upgrade to premium button
+    const upgradeButtons = document.querySelectorAll('[aria-label="Upgrade to premium to use debugger"]');
+    upgradeButtons.forEach(button => {
+      if (button.style.display !== 'none') {
+        button.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    // Hide Problem List navigation elements
+    const problemListNavs = document.querySelectorAll('.group\\/nav-back');
+    problemListNavs.forEach(nav => {
+      if (nav.style.display !== 'none') {
+        nav.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    // Hide Prev/Next question buttons
+    const prevButtons = document.querySelectorAll('[aria-label="Prev Question"]');
+    prevButtons.forEach(button => {
+      if (button.style.display !== 'none') {
+        button.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    const nextButtons = document.querySelectorAll('[aria-label="Next Question"]');
+    nextButtons.forEach(button => {
+      if (button.style.display !== 'none') {
+        button.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    // Hide Pick one (shuffle) button
+    const shuffleButtons = document.querySelectorAll('[aria-label="Pick one"]');
+    shuffleButtons.forEach(button => {
+      if (button.style.display !== 'none') {
+        button.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    // Hide Editorial tab
+    const editorialTabs = document.querySelectorAll('[data-layout-path="/ts0/tb1"]');
+    editorialTabs.forEach(tab => {
+      if (tab.style.display !== 'none') {
+        tab.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    // Hide Solutions tab
+    const solutionsTabs = document.querySelectorAll('[data-layout-path="/ts0/tb2"]');
+    solutionsTabs.forEach(tab => {
+      if (tab.style.display !== 'none') {
+        tab.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    // Hide main navigation bar (contains logo and navigation)
+    const logoLinks = document.querySelectorAll('a[href="/"]');
+    logoLinks.forEach(link => {
+      // Find the parent container that holds the navigation
+      const navContainer = link.closest('div.flex.min-w-\\[240px\\]');
+      if (navContainer && navContainer.style.display !== 'none') {
+        navContainer.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+      }
+    });
+
+    // Hide user menu dropdown
+    const userMenu = document.getElementById('web-user-menu');
+    if (userMenu && userMenu.style.display !== 'none') {
+      userMenu.style.setProperty('display', 'none', 'important');
+      hiddenCount++;
+    }
+
+    // Hide advertisement elements
+    const adElements = document.querySelectorAll('.mt-6.flex.flex-col.gap-3');
+    adElements.forEach(ad => {
+      // Check if this element contains an advertisement (look for ad-related content)
+      const adContent = ad.textContent || ad.innerText || '';
+      const hasAdContent = adContent.includes('Advertisement') ||
+                          ad.querySelector('ins.adsbygoogle') ||
+                          ad.querySelector('[data-ad-client]') ||
+                          ad.querySelector('.ads-loaded');
+
+      if (hasAdContent && ad.style.display !== 'none') {
+        ad.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+        console.log('LeetCode Tracker: Hidden advertisement element');
+      }
+    });
+
+    // Hide discussion footer elements (like/dislike buttons, comment section)
+    const footerElements = document.querySelectorAll('.flex.w-full.items-center.justify-between.gap-2.p-1.bg-layer-01');
+    footerElements.forEach(footer => {
+      // Check if this element contains discussion/interaction buttons
+      const hasThumbsUp = footer.querySelector('[data-prefix="far"][data-icon="thumbs-up"]') ||
+                         footer.querySelector('.fa-thumbs-up');
+      const hasThumbsDown = footer.querySelector('[data-prefix="far"][data-icon="thumbs-down"]') ||
+                           footer.querySelector('.fa-thumbs-down');
+      const hasComment = footer.querySelector('[data-prefix="far"][data-icon="comment"]') ||
+                        footer.querySelector('.fa-comment');
+      const hasOnlineCount = footer.textContent.includes('Online');
+
+      if ((hasThumbsUp || hasThumbsDown || hasComment || hasOnlineCount) && footer.style.display !== 'none') {
+        footer.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+        console.log('LeetCode Tracker: Hidden discussion footer element');
+      }
+    });
+
+    // Hide "Solved" status indicator
+    const solvedElements = document.querySelectorAll('.text-body.flex.flex-none.items-center.gap-1.py-1\\.5.text-text-secondary.dark\\:text-text-secondary');
+    solvedElements.forEach(element => {
+      // Check if this element contains "Solved" text and a checkmark SVG
+      const hasSolvedText = element.textContent.includes('Solved');
+      const hasCheckmark = element.querySelector('svg path[d*="M12.598 7a5.6 5.6 0 11-3.15-5.037m2.1 1.537l-4.9 4.9-1.4-1.4"]');
+
+      if (hasSolvedText && hasCheckmark && element.style.display !== 'none') {
+        element.style.setProperty('display', 'none', 'important');
+        hiddenCount++;
+        console.log('LeetCode Tracker: Hidden "Solved" status indicator');
+      }
+    });
+
+    if (hiddenCount > 0) {
+      console.log(`LeetCode Tracker: Hidden ${hiddenCount} distracting elements`);
+    }
+  };
+
+  // Hide immediately
+  hideElements();
+
+  // Set up MutationObserver to watch for new elements
+  const observer = new MutationObserver((mutations) => {
+    mutations.forEach((mutation) => {
+      if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
+        hideElements();
+      }
+    });
+  });
+
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true
+  });
+
+  // Also hide periodically
+  const hideInterval = setInterval(hideElements, 1000);
+
+  // Stop after 60 seconds
+  setTimeout(() => {
+    clearInterval(hideInterval);
+    observer.disconnect();
+    console.log('LeetCode Tracker: Stopped hiding distracting elements');
+  }, 60000);
+
+  console.log('LeetCode Tracker: Element hiding system active');
+}
+
+// Function to extract code and other details from the page
+function extractCode(callback) {
+  console.log('LeetCode Tracker: Extracting code and details');
+
+  // Try to find the code from Monaco editor or textarea
+  let code = '';
+  let language = 'Unknown';
+
+  // First, try to find the hidden textarea that Monaco uses
+  const textareas = document.querySelectorAll('textarea');
+  for (const textarea of textareas) {
+    if (textarea.value && textarea.value.length > 50 && 
+        (textarea.value.includes('class') || textarea.value.includes('def') || textarea.value.includes('function') || textarea.value.includes('int main'))) {
+      code = textarea.value;
+      console.log('LeetCode Tracker: Found code in textarea');
+      break;
+    }
+  }
+
+  // If not found, try Monaco editor lines
+  if (!code) {
+    const monacoEditor = document.querySelector('.monaco-editor');
+    if (monacoEditor) {
+      const lines = monacoEditor.querySelectorAll('.view-line');
+      if (lines.length > 0) {
+        code = Array.from(lines).map(line => line.textContent || '').join('\n');
+        console.log('LeetCode Tracker: Found code in Monaco editor lines');
+      }
+    }
+  }
+
+  // Fallback: look for pre or code elements with substantial content
+  if (!code) {
+    const codeElements = document.querySelectorAll('pre, code');
+    for (const element of codeElements) {
+      const content = element.textContent || element.innerText;
+      if (content && content.length > 50 && 
+          (content.includes('class') || content.includes('def') || content.includes('function') || content.includes('int main'))) {
+        code = content;
+        console.log('LeetCode Tracker: Found code in pre/code element');
+        break;
+      }
+    }
+  }
+
+  // Try to detect language from page
+  const langSelectors = [
+    '[data-cy="lang-select"]',
+    '.lang-selector',
+    '.language-selector',
+    'select[name="lang"]',
+    '.ant-select-selection-item'
+  ];
+  for (const selector of langSelectors) {
+    const langElement = document.querySelector(selector);
+    if (langElement) {
+      language = langElement.textContent.trim() || langElement.value || langElement.getAttribute('title');
+      if (language) {
+        console.log('LeetCode Tracker: Detected language:', language);
+        break;
+      }
+    }
+  }
+
+  // If language still unknown, try to infer from code
+  if (language === 'Unknown' && code) {
+    if (code.includes('class ') && code.includes('public static void main')) language = 'Java';
+    else if (code.includes('def ')) language = 'Python';
+    else if (code.includes('function') && code.includes('var ')) language = 'JavaScript';
+    else if (code.includes('int main')) language = 'C++';
+    else if (code.includes('#include')) language = 'C';
+    console.log('LeetCode Tracker: Inferred language:', language);
+  }
+
+  // Extract runtime, memory, test cases from result container
+  let runtime = 'N/A';
+  let memory = 'N/A';
+  let testCases = { passed: 0, total: 0 };
+
+  const resultContainer = document.querySelector('[data-e2e="submission-result"]') ||
+                         document.querySelector('.submission-result') ||
+                         document.querySelector('.result-container') ||
+                         document.querySelector('.ant-card-body') ||
+                         document.querySelector('.success') ||
+                         document.querySelector('.error');
+
+  if (resultContainer) {
+    const text = resultContainer.textContent;
+    console.log('LeetCode Tracker: Result container text:', text.substring(0, 200));
+
+    const runtimeMatch = text.match(/Runtime:?\s*([\d.]+)\s*ms/i) || text.match(/(\d+)\s*ms/i);
+    if (runtimeMatch) runtime = runtimeMatch[1] + ' ms';
+
+    const memoryMatch = text.match(/Memory:?\s*([\d.]+)\s*MB/i) || text.match(/(\d+(?:\.\d+)?)\s*MB/i);
+    if (memoryMatch) memory = memoryMatch[1] + ' MB';
+
+    const testMatch = text.match(/(\d+)\s*\/\s*(\d+)\s*test/i) || text.match(/(\d+)\s*\/\s*(\d+)/i);
+    if (testMatch) {
+      testCases.passed = parseInt(testMatch[1]);
+      testCases.total = parseInt(testMatch[2]);
+    }
+  }
+
+  const details = {
+    code,
+    language,
+    runtime,
+    memory,
+    testCases,
+    timestamp: new Date().toISOString()
+  };
+
+  console.log('LeetCode Tracker: Extracted details - Code length:', code.length, 'Language:', language);
+  callback(details);
+}
+
+// Main monitoring function using MutationObserver for submit button
 function monitorSubmissions() {
-  console.log('LeetCode Tracker: Starting submission monitoring with MutationObserver');
+  console.log('LeetCode Tracker: Starting submission monitoring for submit button');
 
-  let hasDetectedResult = false;
+  // Find the submit button
+  const submitButtonSelectors = [
+    'button[data-e2e-locator="console-submit-button"]',
+    'button[data-cy="submit-code-btn"]',
+    'button[data-e2e="code-submit-button"]',
+    '.submit__2ISl',
+    'button.submit'
+  ];
 
-  // Create a MutationObserver to watch for changes in the DOM
-  const observer = new MutationObserver(async (mutations) => {
-    if (hasDetectedResult) return; // Already processed
+  let submitButton = null;
+  for (const selector of submitButtonSelectors) {
+    submitButton = document.querySelector(selector);
+    if (submitButton) {
+      console.log('LeetCode Tracker: Found submit button with selector:', selector);
+      break;
+    }
+  }
 
-    console.log('LeetCode Tracker: DOM changed, checking for submission result...');
+  // If not found, try to find by text content
+  if (!submitButton) {
+    const buttons = document.querySelectorAll('button');
+    for (const button of buttons) {
+      if (button.textContent.trim().toLowerCase().includes('submit')) {
+        submitButton = button;
+        console.log('LeetCode Tracker: Found submit button by text');
+        break;
+      }
+    }
+  }
 
-    const status = await detectSubmissionResult();
-    if (status) {
-      hasDetectedResult = true;
-      console.log('LeetCode Tracker: Submission result detected:', status);
+  if (!submitButton) {
+    console.log('LeetCode Tracker: Submit button not found, will retry');
+    // Retry after a short delay
+    setTimeout(monitorSubmissions, 1000);
+    return;
+  }
 
-      observer.disconnect(); // Stop observing
+  // Add click listener to submit button
+  submitButton.addEventListener('click', () => {
+    console.log('LeetCode Tracker: Submit button clicked, waiting for URL change');
+
+    // Wait for URL to change to submission page
+    waitForSubmissionPage((submissionId) => {
+      console.log('LeetCode Tracker: URL changed to submission page, extracting data');
 
       // Extract problem name
       const problemName = extractProblemName();
       console.log('LeetCode Tracker: Problem name:', problemName);
 
-      // Extract code and send data
-      extractCode(async (details) => {
-        if (details) {
-          const data = {
-            status,
-            runtime: details.runtime,
-            memory: details.memory,
-            testCases: details.testCases,
-            problemName,
-            code: details.code,
-            language: details.language,
-            timestamp: details.timestamp
-          };
-
-          console.log('LeetCode Tracker: Sending data to background script');
+      // Extract code and submission details
+      extractFromSubmissionsPage(submissionId, (data) => {
+        if (data) {
+          console.log('LeetCode Tracker: Sending submission data');
 
           // Send to background script
           chrome.runtime.sendMessage({
@@ -263,7 +711,7 @@ function monitorSubmissions() {
           });
 
           // Store locally if accepted
-          if (status === 'accepted' && problemName) {
+          if (data.status === 'accepted' && problemName) {
             chrome.storage.local.get(['solvedProblems'], (result) => {
               const solved = result.solvedProblems || [];
               if (!solved.includes(problemName)) {
@@ -272,80 +720,99 @@ function monitorSubmissions() {
               }
             });
           }
-
-          console.log('LeetCode Tracker: Data extraction and sending completed');
         } else {
-          console.log('LeetCode Tracker: Failed to extract submission details');
+          console.log('LeetCode Tracker: Failed to extract submission data');
         }
       });
-    }
+    });
   });
 
-  // Start observing
-  observer.observe(document.body, {
-    childList: true,
-    subtree: true,
-    characterData: true
-  });
+  console.log('LeetCode Tracker: Submit button listener attached');
+}
 
-  console.log('LeetCode Tracker: MutationObserver started');
-
-  // Fallback: also check periodically in case MutationObserver misses something
+// Function to wait for URL to change to submission page
+function waitForSubmissionPage(callback) {
+  const initialUrl = window.location.href;
   let checkCount = 0;
-  const fallbackInterval = setInterval(async () => {
-    if (hasDetectedResult) {
-      clearInterval(fallbackInterval);
-      return;
-    }
 
+  const checkUrl = () => {
     checkCount++;
-    if (checkCount > 60) { // Stop after 60 seconds
-      clearInterval(fallbackInterval);
-      observer.disconnect();
-      console.log('LeetCode Tracker: Stopped monitoring after timeout');
+    if (checkCount > 100) { // Stop after 10 seconds
+      console.log('LeetCode Tracker: Timeout waiting for submission page');
       return;
     }
 
-    const status = await detectSubmissionResult();
-    if (status) {
-      hasDetectedResult = true;
-      clearInterval(fallbackInterval);
-      observer.disconnect();
-
-      console.log('LeetCode Tracker: Submission result detected via fallback check:', status);
-
-      const problemName = extractProblemName();
-      extractCode(async (details) => {
-        if (details) {
-          const data = {
-            status,
-            runtime: details.runtime,
-            memory: details.memory,
-            testCases: details.testCases,
-            problemName,
-            code: details.code,
-            language: details.language,
-            timestamp: details.timestamp
-          };
-
-          chrome.runtime.sendMessage({
-            type: 'submissionData',
-            data
-          });
-
-          if (status === 'accepted' && problemName) {
-            chrome.storage.local.get(['solvedProblems'], (result) => {
-              const solved = result.solvedProblems || [];
-              if (!solved.includes(problemName)) {
-                solved.push(problemName);
-                chrome.storage.local.set({ solvedProblems: solved });
-              }
-            });
-          }
-        }
-      });
+    const currentUrl = window.location.href;
+    if (currentUrl !== initialUrl && currentUrl.includes('/submissions/')) {
+      const match = currentUrl.match(/\/submissions\/(\d+)\//);
+      if (match) {
+        const submissionId = match[1];
+        console.log('LeetCode Tracker: Detected submission page with ID:', submissionId);
+        callback(submissionId);
+        return;
+      }
     }
-  }, 1000);
+
+    setTimeout(checkUrl, 100);
+  };
+
+  checkUrl();
+}
+
+// DOM utility functions
+function $x(xpath) {
+  const snapshot = document.evaluate(
+    xpath,
+    document,
+    null,
+    XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,
+    null
+  );
+  return [...Array(snapshot.snapshotLength)].map((_, i) => snapshot.snapshotItem(i));
+}
+
+function waitForElement(selector) {
+  return new Promise(resolve => {
+    const element = document.querySelector(selector);
+    if (element) {
+      return resolve(element);
+    }
+
+    const observer = new MutationObserver(() => {
+      const element = document.querySelector(selector);
+      if (element) {
+        resolve(element);
+        observer.disconnect();
+      }
+    });
+
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+    });
+  });
+}
+
+function waitForElementsByXpath(xpath) {
+  return new Promise(resolve => {
+    const elements = $x(xpath);
+    if (elements.length) {
+      return resolve(elements);
+    }
+
+    const observer = new MutationObserver(() => {
+      const elements = $x(xpath);
+      if (elements.length) {
+        resolve(elements);
+        observer.disconnect();
+      }
+    });
+
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+    });
+  });
 }
 
 // Start monitoring when on a problem page or test page
@@ -355,11 +822,28 @@ if (window.location.pathname.includes('/problems/') ||
   console.log('LeetCode Tracker: Content script loaded on target page');
   console.log('LeetCode Tracker: URL:', window.location.href);
 
+  // Auto-reset code feature: reset to default code
+  resetCode();
+
+  // Hide distracting elements
+  hideDistractingElements();
+
   // Check if we're on a submissions detail page
   console.log('LeetCode Tracker: Checking pathname:', window.location.pathname);
   if (window.location.pathname.includes('/submissions/')) {
     console.log('LeetCode Tracker: On submissions detail page, extracting data directly');
-    extractFromSubmissionsPage();
+    const match = window.location.pathname.match(/\/submissions\/(\d+)\//);
+    if (match) {
+      const submissionId = match[1];
+      extractFromSubmissionsPage(submissionId, (data) => {
+        if (data) {
+          chrome.runtime.sendMessage({
+            type: 'submissionData',
+            data
+          });
+        }
+      });
+    }
   } else {
     console.log('LeetCode Tracker: On problem page, monitoring for submissions');
     monitorSubmissions();

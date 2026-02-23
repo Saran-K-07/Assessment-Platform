@@ -10,6 +10,9 @@ A Chrome extension that tracks your LeetCode submissions, extracts data using Le
 - **Shows desktop notifications** for sending status (success/failure)
 - Tracks solved problems locally
 - Options page to configure server URL and view solved problems
+- **Blocks distracting advertisements** on LeetCode pages for a cleaner coding experience
+- **Hides discussion footer elements** (like/dislike buttons, comment counts, online users) to reduce distractions
+- **Hides "Solved" status indicators** to maintain focus on problem-solving
 
 ## Data Fetching Concepts Used
 
@@ -33,10 +36,12 @@ Based on the LeetCode Tracker Extension's approach:
 A test HTML file is included to verify the extension is working:
 
 1. Open `test.html` in Chrome (drag it into the browser or use `file://` URL)
-2. Open Chrome DevTools (F12)
-3. Click the "Test Success" or "Test Failure" buttons
-4. Check the console for "LeetCode Tracker:" messages
-5. Check for desktop notifications
+2. The page includes a sample advertisement element, discussion footer, and "Solved" status indicator that should be automatically hidden by the extension
+3. Open Chrome DevTools (F12)
+4. Click the "Test Success" or "Test Failure" buttons
+5. Check the console for "LeetCode Tracker:" messages
+6. Check for desktop notifications
+7. Verify that the advertisement section, discussion footer (like/dislike buttons, comment count, online users), and "Solved" status indicator are hidden (display: none)
 
 ### Manual Testing Steps
 
