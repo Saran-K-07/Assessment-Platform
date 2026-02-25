@@ -1,13 +1,78 @@
-# LeetCode Submission Tracker
+# IAmNeo Assessment Platform
 
-This project consists of a Chrome extension and a Node.js backend server for tracking LeetCode submissions.
+This project is a full-stack assessment platform similar to NeoColab and Algotutor, with React frontend and Node.js backend using SQLite database.
+
+## Features
+
+- User authentication with JWT
+- Assessment platform with LeetCode and Aptitude questions
+- Test management
+- Submission tracking
+- Chrome extension for LeetCode tracking
 
 ## Project Structure
 
 ```
 IAmNeo/
-├── chrome-extension/     # Chrome extension files
-│   ├── manifest.json
+├── client/               # React frontend
+│   ├── src/
+│   │   ├── App.jsx       # Main login/dashboard component
+│   │   └── ...
+├── server/               # Node.js backend
+│   ├── server.js         # Main server file
+│   ├── db.js             # Database setup
+│   ├── data.db           # SQLite database
+│   └── ...
+├── chrome-extension/     # Chrome extension for LeetCode
+├── leetcode-tracker/     # Additional tracking scripts
+└── README.md
+```
+
+## Database Tables
+
+- **users**: email, password, department, batch, group
+- **leetcode_questions**: title, description, difficulty, etc.
+- **aptitude_questions**: question, options, answer, etc.
+- **tests**: name, description, questions, duration
+- **submissions**: user answers to questions
+- **test_attempts**: user test attempts
+
+## Setup
+
+### Backend
+
+```bash
+cd server
+npm install
+npm start
+```
+
+Server runs on http://localhost:3000
+
+### Frontend
+
+```bash
+cd client
+npm install
+npm run dev
+```
+
+Frontend runs on http://localhost:5173 (proxies to backend)
+
+## Login
+
+Default user:
+- Email: 24149052@drngpit.ac.in
+- Password: 24149052
+
+## API Endpoints
+
+- POST /api/login - User login
+- POST /api/register - User registration
+- GET /api/profile - Get user profile (protected)
+- POST /api/submissions - Submit LeetCode data
+- GET /api/submissions - Get all submissions
+- GET /api/stats - Get statistics
 │   ├── background.js
 │   ├── content.js
 │   ├── options.html

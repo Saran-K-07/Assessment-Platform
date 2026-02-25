@@ -3,9 +3,14 @@
   "name": "LeetCode Submission Tracker",
   "version": "1.0",
   "description": "Tracks LeetCode submissions and sends data to server",
-  "permissions": ["storage", "activeTab", "notifications"],
+  "permissions": ["storage", "activeTab", "notifications", "tabs"],
   "host_permissions": ["https://leetcode.com/*"],
   "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_end"
+    },
     {
       "matches": ["https://leetcode.com/problems/*"],
       "js": ["content.js"]

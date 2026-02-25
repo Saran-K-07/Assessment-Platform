@@ -2,6 +2,383 @@
 
 console.log('LeetCode Tracker: Content script loaded');
 
+// Inject question navigation sidebar
+function injectQuestionSidebar() {
+  // Check if sidebar already exists
+  if (document.getElementById('question-sidebar')) return;
+  
+  // Create sidebar container
+  const sidebar = document.createElement('div');
+  sidebar.id = 'question-sidebar';
+  
+  const isLeetCode = window.location.hostname === 'leetcode.com' || 
+                     (window.location.protocol === 'file:' && window.location.pathname.includes('test.html'));
+  
+  if (isLeetCode) {
+    // On LeetCode, show horizontal navigation bar at top
+    const currentQuestionId = localStorage.getItem('currentQuestionId') || '6';
+    const questionType = localStorage.getItem('questionType') || 'coding';
+    
+    sidebar.innerHTML = `
+      <div style="
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        height: 100%;
+      ">
+        <div style="display: flex; align-items: center; gap: 15px;">
+          <h3 id="sidebar-title" style="margin: 0; color: white; font-size: 16px; font-weight: bold;">Question ${currentQuestionId}</h3>
+          <button id="back-to-mcq" style="
+            padding: 8px 15px;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: bold;
+            transition: background-color 0.2s;
+          ">Back to MCQ</button>
+        </div>
+        <div style="display: flex; gap: 10px;">
+          <button id="prev-question" style="
+            padding: 8px 15px;
+            background: #2196F3;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: bold;
+            transition: background-color 0.2s;
+          ">Previous</button>
+          <button id="next-question" style="
+            padding: 8px 15px;
+            background: #FF9800;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: bold;
+            transition: background-color 0.2s;
+          ">Next</button>
+        </div>
+      </div>
+    `;
+  } else {
+    // On other sites, show full navigation sidebar
+    sidebar.innerHTML = `
+      <div id="sidebar-header" style="
+        padding: 15px;
+        border-bottom: 1px solid #ddd;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        cursor: move;
+      ">
+        <h3 id="sidebar-title" style="margin: 0;">MCQ Questions</h3>
+        <button id="sidebar-toggle" style="
+          background: none;
+          border: none;
+          font-size: 18px;
+          cursor: pointer;
+          padding: 5px;
+        ">◀</button>
+      </div>
+      <div id="sidebar-content" style="padding: 15px;">
+        <div style="margin-bottom: 20px;">
+          <h4 style="margin: 0 0 10px 0;">MCQ Questions</h4>
+          <div id="mcq-buttons" style="
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            gap: 5px;
+          "></div>
+        </div>
+        <div>
+          <h4 style="margin: 0 0 10px 0;">Coding Questions</h4>
+          <div id="coding-buttons" style="
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 5px;
+          "></div>
+        </div>
+      </div>
+    `;
+  }
+
+  // Styling
+  if (isLeetCode) {
+    // Top-positioned sidebar for LeetCode (at the very top)
+    sidebar.style.cssText = `
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 60px;
+      background-color: #2c3e50;
+      color: white;
+      border-bottom: 2px solid #34495e;
+      z-index: 2147483647;
+      font-family: Arial, sans-serif;
+      display: flex;
+      align-items: center;
+      padding: 0 20px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+    `;
+
+    // Push LeetCode's content down to make room for the navbar
+    const body = document.body;
+    const mainContent = document.querySelector('main') || document.querySelector('.main-content') || document.querySelector('#main') || body;
+    
+    if (mainContent && mainContent !== sidebar) {
+      mainContent.style.marginTop = '60px';
+      mainContent.style.paddingTop = '20px';
+    }
+  } else {
+    // Left-positioned sidebar for other sites
+    sidebar.style.cssText = `
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 250px;
+      height: 100vh;
+      background-color: #2c3e50;
+      color: white;
+      border-right: 1px solid #34495e;
+      z-index: 10000;
+      font-family: Arial, sans-serif;
+      transition: width 0.3s ease;
+      overflow: hidden;
+    `;
+  }
+
+  // Make it draggable (only for left-positioned sidebar)
+  let isDragging = false;
+  let startX, startY, startLeft, startTop;
+
+  if (!isLeetCode) {
+    const header = sidebar.querySelector('#sidebar-header');
+    header.addEventListener('mousedown', (e) => {
+      if (e.target.id === 'sidebar-header' || e.target.tagName === 'H3') {
+        isDragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        startLeft = sidebar.offsetLeft;
+        startTop = sidebar.offsetTop;
+        sidebar.style.cursor = 'grabbing';
+      }
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (isDragging) {
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        sidebar.style.left = (startLeft + dx) + 'px';
+        sidebar.style.top = (startTop + dy) + 'px';
+      }
+    });
+
+    document.addEventListener('mouseup', () => {
+      isDragging = false;
+      sidebar.style.cursor = 'default';
+    });
+  }
+
+  // Toggle minimize/maximize (only for left-positioned sidebar)
+  const toggleBtn = sidebar.querySelector('#sidebar-toggle');
+  const content = sidebar.querySelector('#sidebar-content');
+  const title = sidebar.querySelector('#sidebar-title');
+
+  if (toggleBtn && !isLeetCode) {
+    toggleBtn.addEventListener('click', () => {
+      const isMinimized = sidebar.style.width === '60px';
+      if (isMinimized) {
+        sidebar.style.width = '250px';
+        content.style.display = 'block';
+        title.style.display = 'block';
+        toggleBtn.textContent = '◀';
+      } else {
+        sidebar.style.width = '60px';
+        content.style.display = 'none';
+        title.style.display = 'none';
+        toggleBtn.textContent = '▶';
+      }
+    });
+  }
+
+  // LeetCode-specific navigation buttons
+  if (isLeetCode) {
+    const backToMcqBtn = sidebar.querySelector('#back-to-mcq');
+    const prevBtn = sidebar.querySelector('#prev-question');
+    const nextBtn = sidebar.querySelector('#next-question');
+    
+    // Add hover effects
+    if (backToMcqBtn) {
+      backToMcqBtn.addEventListener('mouseover', () => backToMcqBtn.style.backgroundColor = '#45a049');
+      backToMcqBtn.addEventListener('mouseout', () => backToMcqBtn.style.backgroundColor = '#4CAF50');
+    }
+    
+    if (prevBtn) {
+      prevBtn.addEventListener('mouseover', () => prevBtn.style.backgroundColor = '#1976D2');
+      prevBtn.addEventListener('mouseout', () => prevBtn.style.backgroundColor = '#2196F3');
+    }
+    
+    if (nextBtn) {
+      nextBtn.addEventListener('mouseover', () => nextBtn.style.backgroundColor = '#F57C00');
+      nextBtn.addEventListener('mouseout', () => nextBtn.style.backgroundColor = '#FF9800');
+    }
+    
+    if (backToMcqBtn) {
+      backToMcqBtn.addEventListener('click', () => {
+        const testUrl = localStorage.getItem('testUrl') || 'http://localhost:5175';
+        // Remove any query parameters to go to the main test page
+        const url = new URL(testUrl);
+        url.search = '';
+        window.location.href = url.toString();
+      });
+    }
+    
+    if (prevBtn) {
+      prevBtn.addEventListener('click', () => {
+        const currentId = parseInt(localStorage.getItem('currentQuestionId') || '6');
+        const prevId = Math.max(1, currentId - 1);
+        navigateToQuestion(prevId);
+      });
+    }
+    
+    if (nextBtn) {
+      nextBtn.addEventListener('click', () => {
+        const currentId = parseInt(localStorage.getItem('currentQuestionId') || '6');
+        const nextId = Math.min(7, currentId + 1);
+        navigateToQuestion(nextId);
+      });
+    }
+  }
+
+  // Inject sidebar
+  document.body.appendChild(sidebar);
+
+  console.log('Question sidebar injected, isLeetCode:', isLeetCode, 'sidebar:', sidebar);
+}
+
+// Update sidebar with current state
+function updateSidebar(phase, currentIndex, answers, markedForReview) {
+  const sidebar = document.getElementById('question-sidebar');
+  if (!sidebar) return;
+  
+  // Skip updating on LeetCode pages (sidebar is static there)
+  if (window.location.hostname === 'leetcode.com' || 
+      (window.location.protocol === 'file:' && window.location.pathname.includes('test.html'))) return;
+
+  // Convert markedForReview array back to Set for easier checking
+  const markedSet = new Set(markedForReview);
+
+  const title = sidebar.querySelector('#sidebar-title');
+  const mcqButtons = sidebar.querySelector('#mcq-buttons');
+  const codingButtons = sidebar.querySelector('#coding-buttons');
+
+  if (title) title.textContent = phase === 'mcq' ? 'MCQ Questions' : 'Coding Questions';
+
+  // Update MCQ buttons
+  if (mcqButtons) {
+    mcqButtons.innerHTML = '';
+    for (let i = 0; i < 5; i++) {
+      const button = document.createElement('button');
+      button.textContent = i + 1;
+      button.style.cssText = `
+        padding: 8px;
+        background: ${phase === 'mcq' && i === currentIndex ? '#2196F3' :
+                     answers[i + 1] ? '#4CAF50' :
+                     markedSet.has(i + 1) ? '#FF9800' : '#ccc'};
+        color: white;
+        border: none;
+        border-radius: 3px;
+        font-size: 14px;
+        font-weight: bold;
+        cursor: pointer;
+      `;
+      button.onclick = () => navigateToQuestion(i + 1);
+      mcqButtons.appendChild(button);
+    }
+  }
+
+  // Update coding buttons
+  if (codingButtons) {
+    codingButtons.innerHTML = '';
+    for (let i = 0; i < 2; i++) {
+      const button = document.createElement('button');
+      button.textContent = i + 6;  // Show question IDs 6, 7 for coding questions
+      button.style.cssText = `
+        padding: 8px;
+        background: ${phase === 'coding' && i === currentIndex ? '#2196F3' :
+                     answers[i + 6] ? '#4CAF50' :
+                     markedSet.has(i + 6) ? '#FF9800' : '#ccc'};
+        color: white;
+        border: none;
+        border-radius: 3px;
+        font-size: 14px;
+        font-weight: bold;
+        cursor: pointer;
+      `;
+      button.onclick = () => navigateToQuestion(i + 6);
+      codingButtons.appendChild(button);
+    }
+  }
+}
+
+// Navigate to question
+function navigateToQuestion(questionId) {
+  if (window.location.hostname === 'leetcode.com' || 
+      (window.location.protocol === 'file:' && window.location.pathname.includes('test.html'))) {
+    // On LeetCode, handle navigation based on question type
+    if (questionId >= 1 && questionId <= 5) {
+      // MCQ question - go back to test page
+      const testUrl = localStorage.getItem('testUrl') || 'http://localhost:5175';
+      const url = new URL(testUrl);
+      url.searchParams.set('navigateTo', questionId.toString());
+      window.location.href = url.toString();
+    } else if (questionId >= 6 && questionId <= 7) {
+      // Coding question - navigate to that LeetCode problem
+      // We need to get the URL for this question
+      // For now, we'll construct it based on the question ID
+      let leetCodeUrl = '';
+      if (questionId === 6) {
+        leetCodeUrl = 'https://leetcode.com/problems/two-sum/';
+      } else if (questionId === 7) {
+        leetCodeUrl = 'https://leetcode.com/problems/reverse-string/';
+      }
+      
+      if (leetCodeUrl) {
+        // Update stored question info
+        localStorage.setItem('currentQuestionId', questionId.toString());
+        localStorage.setItem('currentQuestionUrl', leetCodeUrl);
+        localStorage.setItem('questionType', 'coding');
+        
+        // Navigate to the LeetCode problem
+        window.location.href = leetCodeUrl;
+      }
+    }
+  } else {
+    // Send message to main test window
+    window.postMessage({
+      type: 'navigateToQuestion',
+      questionId: questionId
+    }, '*');
+  }
+}
+
+// Listen for messages from main test window
+window.addEventListener('message', (event) => {
+  if (event.data.type === 'updateSidebar') {
+    updateSidebar(event.data.phase, event.data.currentIndex, event.data.answers, event.data.markedForReview);
+  }
+});
+
+// Call injectQuestionSidebar on page load
+injectQuestionSidebar();
+
 // Function to detect submission results using MutationObserver
 function detectSubmissionResult() {
   return new Promise((resolve) => {

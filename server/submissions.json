@@ -12,5 +12,19 @@
     "language": "Java",
     "timestamp": "2026-02-22T18:37:05.000Z",
     "receivedAt": "2026-02-22T18:41:25.907Z"
+  },
+  {
+    "status": "accepted",
+    "runtime": "12 ms",
+    "memory": "13.2 MB",
+    "testCases": {
+      "passed": 12,
+      "total": 12
+    },
+    "problemName": "Two Sum",
+    "code": "class Solution {\n    public int[] twoSum(int[] nums, int target) {\n        // Implementation\n    }\n}",
+    "language": "Java",
+    "timestamp": "2026-02-25T18:28:35.148Z",
+    "receivedAt": "2026-02-25T18:28:35.212Z"
   }
 ]
