@@ -746,24 +746,49 @@ function extractCode(callback) {
 }
 
 // Main monitoring function using MutationObserver for submit button
+// Function to monitor submissions
 function monitorSubmissions() {
   console.log('LeetCode Tracker: Starting submission monitoring for submit button');
 
-  // Find the submit button
+  // Find the submit button with multiple fallback selectors
   const submitButtonSelectors = [
     'button[data-e2e-locator="console-submit-button"]',
     'button[data-cy="submit-code-btn"]',
     'button[data-e2e="code-submit-button"]',
     '.submit__2ISl',
-    'button.submit'
+    'button.submit',
+    'button[data-cy="submit-btn"]',
+    'button[type="submit"]',
+    'button:contains("Submit")',
+    'button:contains("Run Code")'  // Sometimes submit is called Run Code
   ];
 
   let submitButton = null;
+
+  // Try to find submit button
   for (const selector of submitButtonSelectors) {
-    submitButton = document.querySelector(selector);
-    if (submitButton) {
-      console.log('LeetCode Tracker: Found submit button with selector:', selector);
-      break;
+    try {
+      if (selector.includes(':contains')) {
+        // Handle text-based selectors
+        const text = selector.match(/:contains\("([^"]+)"\)/)[1];
+        const buttons = document.querySelectorAll('button');
+        for (const button of buttons) {
+          if (button.textContent.trim().toLowerCase().includes(text.toLowerCase())) {
+            submitButton = button;
+            console.log('LeetCode Tracker: Found submit button by text:', text);
+            break;
+          }
+        }
+      } else {
+        submitButton = document.querySelector(selector);
+      }
+
+      if (submitButton) {
+        console.log('LeetCode Tracker: Found submit button with selector:', selector);
+        break;
+      }
+    } catch (e) {
+      console.log('LeetCode Tracker: Error with selector:', selector, e);
     }
   }
 
@@ -771,62 +796,199 @@ function monitorSubmissions() {
   if (!submitButton) {
     const buttons = document.querySelectorAll('button');
     for (const button of buttons) {
-      if (button.textContent.trim().toLowerCase().includes('submit')) {
+      const text = button.textContent.trim().toLowerCase();
+      if (text.includes('submit') || text.includes('run code') || text.includes('execute')) {
         submitButton = button;
-        console.log('LeetCode Tracker: Found submit button by text');
+        console.log('LeetCode Tracker: Found submit button by text content:', text);
         break;
       }
     }
   }
 
   if (!submitButton) {
-    console.log('LeetCode Tracker: Submit button not found, will retry');
-    // Retry after a short delay
-    setTimeout(monitorSubmissions, 1000);
+    console.log('LeetCode Tracker: Submit button not found, will retry in 2 seconds');
+    // Retry after a longer delay
+    setTimeout(monitorSubmissions, 2000);
     return;
   }
 
+  console.log('LeetCode Tracker: Submit button found, adding listener');
+
   // Add click listener to submit button
   submitButton.addEventListener('click', () => {
-    console.log('LeetCode Tracker: Submit button clicked, waiting for URL change');
+    console.log('LeetCode Tracker: Submit button clicked, waiting for submission result');
 
-    // Wait for URL to change to submission page
-    waitForSubmissionPage((submissionId) => {
-      console.log('LeetCode Tracker: URL changed to submission page, extracting data');
-
-      // Extract problem name
-      const problemName = extractProblemName();
-      console.log('LeetCode Tracker: Problem name:', problemName);
-
-      // Extract code and submission details
-      extractFromSubmissionsPage(submissionId, (data) => {
-        if (data) {
-          console.log('LeetCode Tracker: Sending submission data');
-
-          // Send to background script
-          chrome.runtime.sendMessage({
-            type: 'submissionData',
-            data
-          });
-
-          // Store locally if accepted
-          if (data.status === 'accepted' && problemName) {
-            chrome.storage.local.get(['solvedProblems'], (result) => {
-              const solved = result.solvedProblems || [];
-              if (!solved.includes(problemName)) {
-                solved.push(problemName);
-                chrome.storage.local.set({ solvedProblems: solved });
-              }
-            });
-          }
-        } else {
-          console.log('LeetCode Tracker: Failed to extract submission data');
-        }
-      });
-    });
+    // Wait for submission result to appear
+    waitForSubmissionResult();
   });
 
   console.log('LeetCode Tracker: Submit button listener attached');
+}
+
+// Function to wait for submission result
+function waitForSubmissionResult() {
+  console.log('LeetCode Tracker: Waiting for submission result');
+
+  let attempts = 0;
+  const maxAttempts = 60; // 30 seconds
+
+  const checkForResult = () => {
+    attempts++;
+    console.log(`LeetCode Tracker: Checking for result (attempt ${attempts})`);
+
+    // Check for various success/failure indicators
+    const resultSelectors = [
+      '[data-e2e="submission-result"]',
+      '.submission-result',
+      '.result-container',
+      '.ant-card-body',
+      '.success',
+      '.accepted',
+      '.wrong-answer',
+      '.time-limit-exceeded',
+      '.runtime-error',
+      '[data-cy="result"]',
+      '.result-panel'
+    ];
+
+    let resultElement = null;
+    for (const selector of resultSelectors) {
+      resultElement = document.querySelector(selector);
+      if (resultElement) {
+        console.log('LeetCode Tracker: Found result element with selector:', selector);
+        break;
+      }
+    }
+
+    // Also check for text in the page
+    const bodyText = document.body.textContent;
+    const hasResult = bodyText.includes('Accepted') ||
+                     bodyText.includes('Wrong Answer') ||
+                     bodyText.includes('Time Limit') ||
+                     bodyText.includes('Runtime Error') ||
+                     bodyText.includes('Memory Limit') ||
+                     bodyText.includes('Compilation Error');
+
+    if (resultElement || hasResult) {
+      console.log('LeetCode Tracker: Submission result detected');
+
+      // Extract submission data
+      setTimeout(() => {
+        extractSubmissionData();
+      }, 1000); // Wait a bit for data to load
+
+      return;
+    }
+
+    if (attempts < maxAttempts) {
+      setTimeout(checkForResult, 500);
+    } else {
+      console.log('LeetCode Tracker: Timeout waiting for submission result');
+    }
+  };
+
+  checkForResult();
+}
+
+// Function to extract submission data
+function extractSubmissionData() {
+  console.log('LeetCode Tracker: Extracting submission data');
+
+  const problemName = extractProblemName();
+  console.log('LeetCode Tracker: Problem name:', problemName);
+
+  // Try to get submission details from the page
+  const submissionData = {
+    problemName,
+    status: 'unknown',
+    runtime: 'N/A',
+    memory: 'N/A',
+    testCases: { passed: 0, total: 0 },
+    language: 'Unknown',
+    code: '',
+    timestamp: new Date().toISOString()
+  };
+
+  // Check status from page text
+  const bodyText = document.body.textContent;
+  if (bodyText.includes('Accepted')) {
+    submissionData.status = 'accepted';
+  } else if (bodyText.includes('Wrong Answer')) {
+    submissionData.status = 'failed';
+  } else if (bodyText.includes('Time Limit')) {
+    submissionData.status = 'failed';
+  } else if (bodyText.includes('Runtime Error')) {
+    submissionData.status = 'failed';
+  }
+
+  // Try to extract runtime, memory, etc.
+  const runtimeMatch = bodyText.match(/Runtime:?\s*([\d.]+\s*\w+)/i);
+  if (runtimeMatch) {
+    submissionData.runtime = runtimeMatch[1];
+  }
+
+  const memoryMatch = bodyText.match(/Memory:?\s*([\d.]+\s*\w+)/i);
+  if (memoryMatch) {
+    submissionData.memory = memoryMatch[1];
+  }
+
+  // Try to get test cases
+  const testMatch = bodyText.match(/(\d+)\s*\/\s*(\d+)\s*test/i);
+  if (testMatch) {
+    submissionData.testCases.passed = parseInt(testMatch[1]);
+    submissionData.testCases.total = parseInt(testMatch[2]);
+  }
+
+  // Try to get language
+  const langSelectors = [
+    '[data-cy="lang-select"]',
+    '.lang-selector',
+    'select[name="lang"]',
+    '.language-selector'
+  ];
+
+  for (const selector of langSelectors) {
+    const langElement = document.querySelector(selector);
+    if (langElement) {
+      submissionData.language = langElement.value || langElement.textContent;
+      break;
+    }
+  }
+
+  // Try to get code
+  const codeSelectors = [
+    '[data-cy="code-editor"] textarea',
+    '.code-editor textarea',
+    'textarea.monaco-editor',
+    '.monaco-editor textarea'
+  ];
+
+  for (const selector of codeSelectors) {
+    const codeElement = document.querySelector(selector);
+    if (codeElement && codeElement.value) {
+      submissionData.code = codeElement.value;
+      break;
+    }
+  }
+
+  console.log('LeetCode Tracker: Extracted data:', submissionData);
+
+  // Send to background script
+  chrome.runtime.sendMessage({
+    type: 'submissionData',
+    data: submissionData
+  });
+
+  // Store locally if accepted
+  if (submissionData.status === 'accepted' && problemName) {
+    chrome.storage.local.get(['solvedProblems'], (result) => {
+      const solved = result.solvedProblems || [];
+      if (!solved.includes(problemName)) {
+        solved.push(problemName);
+        chrome.storage.local.set({ solvedProblems: solved });
+      }
+    });
+  }
 }
 
 // Function to wait for URL to change to submission page

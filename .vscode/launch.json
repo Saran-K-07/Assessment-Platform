@@ -2,24 +2,26 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Launch Server",
-            "type": "node-terminal",
+            "name": "Launch Server (Development)",
+            "type": "node",
             "request": "launch",
-            "command": "npm run dev",
-            "cwd": "${workspaceFolder}/server"
+            "program": "${workspaceFolder}/server/server.js",
+            "cwd": "${workspaceFolder}/server",
+            "env": {
+                "NODE_ENV": "development"
+            },
+            "console": "integratedTerminal",
+            "restart": true,
+            "runtimeExecutable": "nodemon",
+            "runtimeArgs": ["--exec", "node"]
         },
         {
-            "name": "Launch Client",
-            "type": "node-terminal",
+            "name": "Launch Server (Production)",
+            "type": "node",
             "request": "launch",
-            "command": "npm run dev",
-            "cwd": "${workspaceFolder}/client"
-        }
-    ],
-    "compounds": [
-        {
-            "name": "Launch All",
-            "configurations": ["Launch Server", "Launch Client"]
+            "program": "${workspaceFolder}/server/server.js",
+            "cwd": "${workspaceFolder}/server",
+            "console": "integratedTerminal"
         }
     ]
 }

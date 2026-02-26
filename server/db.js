@@ -67,6 +67,14 @@ db.serialize(() => {
     FOREIGN KEY (test_id) REFERENCES tests (id)
   )`);
 
+  // Test codes table for extension
+  db.run(`CREATE TABLE IF NOT EXISTS test_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    test_code TEXT UNIQUE NOT NULL,
+    test_url TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
+
   // Schema migrations: add columns that may be missing from older databases
   // SQLite ALTER TABLE ADD COLUMN errors if the column already exists — we suppress those
   db.run(`ALTER TABLE tests ADD COLUMN scheduled_time DATETIME`, () => {});

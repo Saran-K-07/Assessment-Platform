@@ -4,7 +4,7 @@
   "version": "1.0",
   "description": "Tracks LeetCode submissions and sends data to server",
   "permissions": ["storage", "activeTab", "notifications", "tabs"],
-  "host_permissions": ["https://leetcode.com/*"],
+  "host_permissions": ["https://leetcode.com/*", "http://localhost:3000/*"],
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
@@ -27,5 +27,7 @@
   "background": {
     "service_worker": "background.js"
   },
-  "options_page": "options.html"
+  "action": {
+    "default_popup": "popup.html"
+  }
 }
