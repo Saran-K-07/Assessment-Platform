@@ -12,6 +12,10 @@ const db = new sqlite3.Database(dbPath, (err) => {
 
 // Create tables
 db.serialize(() => {
+  // Drop old tables if they exist
+  db.run(`DROP TABLE IF EXISTS leetcode_questions`, () => {});
+  db.run(`DROP TABLE IF EXISTS aptitude_questions`, () => {});
+
   // Users table
   db.run(`CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -21,28 +25,6 @@ db.serialize(() => {
     batch TEXT,
     group_name TEXT,
     role TEXT DEFAULT 'user'
-  )`);
-
-  // Leetcode Questions table
-  db.run(`CREATE TABLE IF NOT EXISTS leetcode_questions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT NOT NULL,
-    description TEXT,
-    difficulty TEXT,
-    url TEXT,
-    tags TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-  )`);
-
-  // Aptitude Questions table
-  db.run(`CREATE TABLE IF NOT EXISTS aptitude_questions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    question TEXT NOT NULL,
-    options TEXT, -- JSON string of options
-    answer TEXT,
-    category TEXT,
-    difficulty TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`);
 
   // Tests table
@@ -70,9 +52,7 @@ db.serialize(() => {
     is_correct BOOLEAN,
     submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users (id),
-    FOREIGN KEY (test_id) REFERENCES tests (id),
-    FOREIGN KEY (question_id) REFERENCES leetcode_questions (id) ON DELETE CASCADE,
-    FOREIGN KEY (question_id) REFERENCES aptitude_questions (id) ON DELETE CASCADE
+    FOREIGN KEY (test_id) REFERENCES tests (id)
   )`);
 
   // Test attempts
@@ -92,6 +72,9 @@ db.serialize(() => {
   db.run(`ALTER TABLE tests ADD COLUMN scheduled_time DATETIME`, () => {});
   db.run(`ALTER TABLE tests ADD COLUMN extension_config TEXT`, () => {});
   db.run(`ALTER TABLE tests ADD COLUMN created_by INTEGER`, () => {});
+  db.run(`ALTER TABLE tests ADD COLUMN deadline DATETIME`, () => {});
+  db.run(`ALTER TABLE tests ADD COLUMN mcq_questions TEXT`, () => {});
+  db.run(`ALTER TABLE tests ADD COLUMN leetcode_questions TEXT`, () => {});
 
   console.log('Database tables created or already exist.');
 });
