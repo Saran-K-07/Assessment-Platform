@@ -2,6 +2,340 @@
 
 console.log('LeetCode Tracker: Content script loaded');
 
+function parseLeetcodeTitleFromUrl(url) {
+  if (!url) {
+    return 'LeetCode Question';
+  }
+
+  try {
+    const parsedUrl = new URL(url);
+    const match = parsedUrl.pathname.match(/\/problems\/([^\/]+)/);
+    if (!match) {
+      return url;
+    }
+
+    return match[1]
+      .split('-')
+      .filter(Boolean)
+      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+      .join(' ');
+  } catch {
+    return url;
+  }
+}
+
+function normalizeLeetcodeUrls(questions) {
+  return (questions || [])
+    .map((question) => (question && question.url ? question.url.trim() : ''))
+    .filter(Boolean);
+}
+
+function buildMcqQuestionUrl(testUrl, questionIndex) {
+  try {
+    const url = new URL(testUrl);
+    url.searchParams.set('q', String(questionIndex + 1));
+    return url.toString();
+  } catch {
+    const separator = testUrl.includes('?') ? '&' : '?';
+    return `${testUrl}${separator}q=${questionIndex + 1}`;
+  }
+}
+
+function readMcqQuestionIndexFromCurrentUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const value = Number(params.get('q'));
+    if (Number.isNaN(value) || value <= 0) {
+      return 0;
+    }
+
+    return value - 1;
+  } catch {
+    return 0;
+  }
+}
+
+function setNavigationData(update) {
+  chrome.storage.local.get(['testNavigationData'], (result) => {
+    const current = result.testNavigationData || {};
+    const merged = {
+      ...current,
+      ...update,
+      updatedAt: new Date().toISOString()
+    };
+
+    chrome.storage.local.set({ testNavigationData: merged });
+  });
+}
+
+let testNavigationTimerInterval = null;
+
+function clearTopNavigationOffset() {
+  const body = document.body;
+  if (!body) {
+    return;
+  }
+
+  if (body.dataset.testNavOriginalMarginTop !== undefined) {
+    body.style.marginTop = body.dataset.testNavOriginalMarginTop;
+    delete body.dataset.testNavOriginalMarginTop;
+  }
+}
+
+function applyTopNavigationOffset(heightInPixels) {
+  const body = document.body;
+  if (!body) {
+    return;
+  }
+
+  if (body.dataset.testNavOriginalMarginTop === undefined) {
+    body.dataset.testNavOriginalMarginTop = window.getComputedStyle(body).marginTop || '0px';
+  }
+
+  const originalMargin = Number.parseFloat(body.dataset.testNavOriginalMarginTop || '0') || 0;
+  body.style.marginTop = `${originalMargin + heightInPixels}px`;
+}
+
+function formatRemainingTime(milliseconds) {
+  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+function endTestSession() {
+  if (testNavigationTimerInterval) {
+    clearInterval(testNavigationTimerInterval);
+    testNavigationTimerInterval = null;
+  }
+
+  chrome.storage.local.remove(['testNavigationData']);
+
+  const existingOverlay = document.getElementById('test-navigation-overlay');
+  if (existingOverlay) {
+    existingOverlay.remove();
+  }
+
+  clearTopNavigationOffset();
+
+  chrome.runtime.sendMessage({ type: 'closeCurrentTab' }, () => {
+    if (chrome.runtime.lastError) {
+      console.error('LeetCode Tracker: Unable to close tab:', chrome.runtime.lastError.message);
+    }
+  });
+}
+
+function createNavigationOverlay(navigationData) {
+  const existingOverlay = document.getElementById('test-navigation-overlay');
+  if (existingOverlay) {
+    existingOverlay.remove();
+  }
+
+  clearTopNavigationOffset();
+
+  if (testNavigationTimerInterval) {
+    clearInterval(testNavigationTimerInterval);
+    testNavigationTimerInterval = null;
+  }
+
+  const leetcodeUrls = normalizeLeetcodeUrls(navigationData.leetcodeQuestions);
+  const mcqQuestions = navigationData.mcqQuestions || [];
+  const currentMcqIndex = Math.max(0, Number(navigationData.currentMcqIndex || 0));
+  const currentLeetcodeIndex = Number(navigationData.currentLeetcodeIndex || -1);
+  const phase = navigationData.phase || 'mcq';
+  const userEmail = navigationData.userEmail || 'Unknown user';
+
+  let questionText = '';
+  if (phase === 'mcq') {
+    questionText = `Question ${Math.min(currentMcqIndex + 1, Math.max(mcqQuestions.length, 1))}/${Math.max(mcqQuestions.length, 1)}`;
+  } else {
+    const safeLeetIndex = currentLeetcodeIndex >= 0 ? currentLeetcodeIndex : 0;
+    questionText = `Question ${Math.min(safeLeetIndex + 1, Math.max(leetcodeUrls.length, 1))}/${Math.max(leetcodeUrls.length, 1)}`;
+  }
+
+  const overlay = document.createElement('div');
+  overlay.id = 'test-navigation-overlay';
+  overlay.style.position = 'fixed';
+  overlay.style.top = '0';
+  overlay.style.left = '0';
+  overlay.style.right = '0';
+  overlay.style.width = '100%';
+  overlay.style.background = '#111827';
+  overlay.style.color = '#ffffff';
+  overlay.style.padding = '10px 16px';
+  overlay.style.boxSizing = 'border-box';
+  overlay.style.borderBottom = '1px solid #1f2937';
+  overlay.style.boxShadow = '0 2px 10px rgba(0,0,0,0.2)';
+  overlay.style.zIndex = '2147483647';
+  overlay.style.fontFamily = 'Arial, sans-serif';
+  overlay.style.fontSize = '13px';
+
+  overlay.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:40px;">
+      <div style="display:flex;flex-direction:column;justify-content:center;min-width:220px;max-width:36%;">
+        <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#d1d5db;">${userEmail}</div>
+        <div style="color:#93c5fd;font-weight:600;">${questionText}</div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:center;gap:8px;flex:1;">
+        <button id="test-nav-prev" style="padding:6px 10px;cursor:pointer;">Previous</button>
+        <button id="test-nav-open" style="padding:6px 10px;cursor:pointer;">Open Current</button>
+        <button id="test-nav-next" style="padding:6px 10px;cursor:pointer;">Next</button>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:170px;max-width:30%;">
+        <span id="test-nav-timer" style="font-weight:700;color:#fbbf24;">--:--</span>
+        <button id="test-nav-end" style="padding:6px 10px;cursor:pointer;">End</button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+  applyTopNavigationOffset(overlay.offsetHeight + 6);
+
+  const timerElement = document.getElementById('test-nav-timer');
+
+  const durationMinutes = Number(navigationData.durationMinutes || 0);
+  let startedAtMs = navigationData.startedAt ? new Date(navigationData.startedAt).getTime() : Date.now();
+  if (Number.isNaN(startedAtMs)) {
+    startedAtMs = Date.now();
+    setNavigationData({ startedAt: new Date(startedAtMs).toISOString() });
+  }
+
+  if (durationMinutes > 0 && timerElement) {
+    const endAtMs = startedAtMs + durationMinutes * 60 * 1000;
+    const updateTimer = () => {
+      const remaining = endAtMs - Date.now();
+      if (remaining <= 0) {
+        timerElement.textContent = '00:00';
+        endTestSession();
+        return;
+      }
+
+      timerElement.textContent = formatRemainingTime(remaining);
+    };
+
+    updateTimer();
+    testNavigationTimerInterval = setInterval(updateTimer, 1000);
+  }
+
+  const prevButton = document.getElementById('test-nav-prev');
+  const nextButton = document.getElementById('test-nav-next');
+  const openButton = document.getElementById('test-nav-open');
+  const endButton = document.getElementById('test-nav-end');
+
+  prevButton?.addEventListener('click', () => {
+    if (phase === 'mcq') {
+      const previousIndex = Math.max(0, currentMcqIndex - 1);
+      setNavigationData({
+        phase: 'mcq',
+        currentMcqIndex: previousIndex
+      });
+      window.location.href = buildMcqQuestionUrl(navigationData.testUrl, previousIndex);
+      return;
+    }
+
+    if (phase === 'leetcode') {
+      if (currentLeetcodeIndex <= 0) {
+        setNavigationData({ phase: 'mcq', currentLeetcodeIndex: -1 });
+        window.location.href = navigationData.testUrl;
+        return;
+      }
+
+      const previousIndex = currentLeetcodeIndex - 1;
+      setNavigationData({ phase: 'leetcode', currentLeetcodeIndex: previousIndex });
+      window.location.href = leetcodeUrls[previousIndex];
+    }
+  });
+
+  nextButton?.addEventListener('click', () => {
+    if (phase === 'mcq') {
+      if (currentMcqIndex < mcqQuestions.length - 1) {
+        const nextMcqIndex = currentMcqIndex + 1;
+        setNavigationData({ phase: 'mcq', currentMcqIndex: nextMcqIndex });
+        window.location.href = buildMcqQuestionUrl(navigationData.testUrl, nextMcqIndex);
+        return;
+      }
+
+      if (leetcodeUrls.length > 0) {
+        setNavigationData({ phase: 'leetcode', currentLeetcodeIndex: 0 });
+        window.location.href = leetcodeUrls[0];
+      }
+      return;
+    }
+
+    if (phase === 'leetcode') {
+      const nextIndex = currentLeetcodeIndex + 1;
+      if (nextIndex < leetcodeUrls.length) {
+        setNavigationData({ phase: 'leetcode', currentLeetcodeIndex: nextIndex });
+        window.location.href = leetcodeUrls[nextIndex];
+      }
+    }
+  });
+
+  openButton?.addEventListener('click', () => {
+    if (phase === 'mcq') {
+      window.location.href = buildMcqQuestionUrl(navigationData.testUrl, currentMcqIndex);
+      return;
+    }
+
+    if (phase === 'leetcode') {
+      const targetUrl = leetcodeUrls[currentLeetcodeIndex] || leetcodeUrls[0];
+      if (targetUrl) {
+        window.location.href = targetUrl;
+      }
+    }
+  });
+
+  endButton?.addEventListener('click', () => {
+    endTestSession();
+  });
+}
+
+function initTestNavigationOverlay() {
+  chrome.storage.local.get(['testNavigationData'], (result) => {
+    const navigationData = result.testNavigationData;
+    if (!navigationData || !navigationData.testUrl) {
+      return;
+    }
+
+    const onTestPage = window.location.href.startsWith(navigationData.testUrl);
+    const leetcodeUrls = normalizeLeetcodeUrls(navigationData.leetcodeQuestions);
+    const onLeetcodeTarget = leetcodeUrls.some((url) => window.location.href.startsWith(url));
+
+    if (!onTestPage && !onLeetcodeTarget) {
+      return;
+    }
+
+    if (onTestPage && navigationData.phase !== 'mcq') {
+      setNavigationData({ phase: 'mcq', currentLeetcodeIndex: -1 });
+      createNavigationOverlay({ ...navigationData, phase: 'mcq', currentLeetcodeIndex: -1 });
+      return;
+    }
+
+    if (onTestPage) {
+      const currentMcqIndex = readMcqQuestionIndexFromCurrentUrl();
+      setNavigationData({ phase: 'mcq', currentMcqIndex, currentLeetcodeIndex: -1 });
+      createNavigationOverlay({ ...navigationData, phase: 'mcq', currentMcqIndex, currentLeetcodeIndex: -1 });
+      return;
+    }
+
+    if (onLeetcodeTarget) {
+      const currentLeetcodeIndex = leetcodeUrls.findIndex((url) => window.location.href.startsWith(url));
+      const safeIndex = currentLeetcodeIndex >= 0 ? currentLeetcodeIndex : 0;
+      setNavigationData({ phase: 'leetcode', currentLeetcodeIndex: safeIndex });
+      createNavigationOverlay({ ...navigationData, phase: 'leetcode', currentLeetcodeIndex: safeIndex });
+      return;
+    }
+
+    createNavigationOverlay(navigationData);
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initTestNavigationOverlay);
+} else {
+  initTestNavigationOverlay();
+}
+
 // Submit test function
 function submitTest() {
   // Get current answers from the test page

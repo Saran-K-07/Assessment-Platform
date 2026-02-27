@@ -10,6 +10,8 @@ const db = require('./db');
 const app = express();
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production';
+const SERVER_BASE_URL = process.env.SERVER_BASE_URL || `http://localhost:${PORT}`;
+const TEST_PAGE_BASE_URL = process.env.TEST_PAGE_BASE_URL || 'http://localhost:5173';
 
 // Middleware
 app.use(cors()); // Allow cross-origin requests from extension
@@ -129,6 +131,301 @@ app.get('/api/auth/me', authenticateToken, (req, res) => {
   });
 });
 
+function syncTestCodesTable() {
+  const updateQuery = `
+    UPDATE test_codes
+    SET test_url = (
+      SELECT ? || '/test/' || id
+      FROM tests
+      WHERE tests.test_code = test_codes.test_code
+    )
+    WHERE EXISTS (
+      SELECT 1
+      FROM tests
+      WHERE tests.test_code = test_codes.test_code
+    )
+  `;
+
+  const insertMissingQuery = `
+    INSERT INTO test_codes (test_code, test_url)
+    SELECT tests.test_code, ? || '/test/' || tests.id
+    FROM tests
+    WHERE tests.test_code IS NOT NULL
+      AND TRIM(tests.test_code) <> ''
+      AND NOT EXISTS (
+        SELECT 1
+        FROM test_codes
+        WHERE test_codes.test_code = tests.test_code
+      )
+  `;
+
+  db.run(updateQuery, [TEST_PAGE_BASE_URL], (updateErr) => {
+    if (updateErr) {
+      console.error('❌ Error syncing existing test URLs:', updateErr.message);
+      return;
+    }
+
+    db.run(insertMissingQuery, [TEST_PAGE_BASE_URL], (insertErr) => {
+      if (insertErr) {
+        console.error('❌ Error inserting missing test codes:', insertErr.message);
+      }
+    });
+  });
+}
+
+app.post('/api/tests', authenticateToken, (req, res) => {
+  try {
+    const {
+      title,
+      testCode,
+      duration,
+      configuration,
+      mcq,
+      leetcode
+    } = req.body;
+
+    if (!title || !testCode || !duration) {
+      return res.status(400).json({
+        error: 'Test title, test code and test duration are required'
+      });
+    }
+
+    const parsedDuration = Number(duration);
+    if (Number.isNaN(parsedDuration) || parsedDuration <= 0) {
+      return res.status(400).json({ error: 'Test duration must be a positive number' });
+    }
+
+    const mcqEnabled = Boolean(mcq?.enabled);
+    const leetcodeEnabled = Boolean(leetcode?.enabled);
+
+    let testType = 'manual';
+    if (mcqEnabled && leetcodeEnabled) {
+      testType = 'both';
+    } else if (mcqEnabled) {
+      testType = 'mcq';
+    } else if (leetcodeEnabled) {
+      testType = 'coding';
+    }
+
+    const mcqQuestions = mcqEnabled ? (mcq?.questions || []) : [];
+    const leetcodeQuestions = leetcodeEnabled ? (leetcode?.questions || []) : [];
+
+    db.get('SELECT id FROM tests WHERE test_code = ?', [testCode], (checkErr, existingTest) => {
+      if (checkErr) {
+        return res.status(500).json({ error: 'Database error while checking test code' });
+      }
+
+      if (existingTest) {
+        return res.status(400).json({ error: 'Test code already exists' });
+      }
+
+      const query = `
+        INSERT INTO tests (
+          name,
+          type,
+          duration,
+          extension_config,
+          created_by,
+          mcq_questions,
+          leetcode_questions,
+          test_code,
+          scoring_config
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `;
+
+      const values = [
+        title,
+        testType,
+        parsedDuration,
+        JSON.stringify(configuration || {}),
+        req.user.id,
+        JSON.stringify(mcqQuestions),
+        JSON.stringify(leetcodeQuestions),
+        testCode,
+        JSON.stringify({
+          mcqGeneral: mcq?.generalScoring || { rightMarks: 1, negativeMarks: 0 }
+        })
+      ];
+
+      db.run(query, values, function(insertErr) {
+        if (insertErr) {
+          return res.status(500).json({ error: 'Error creating test' });
+        }
+
+        const testId = this.lastID;
+        const testUrl = `${TEST_PAGE_BASE_URL}/test/${testId}`;
+
+        db.run(
+          `
+            INSERT INTO test_codes (test_code, test_url)
+            VALUES (?, ?)
+            ON CONFLICT(test_code) DO UPDATE SET
+              test_url = excluded.test_url
+          `,
+          [testCode, testUrl],
+          (syncErr) => {
+            if (syncErr) {
+              return res.status(500).json({ error: 'Test created but failed to sync test code mapping' });
+            }
+
+            res.status(201).json({
+              message: 'Test created successfully',
+              testId,
+              testUrl
+            });
+          }
+        );
+      });
+    });
+  } catch (error) {
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.get('/api/tests', authenticateToken, (req, res) => {
+  db.all(
+    `
+      SELECT
+        id,
+        name,
+        type,
+        duration,
+        test_code,
+        created_at,
+        created_by
+      FROM tests
+      WHERE created_by = ?
+      ORDER BY id DESC
+    `,
+    [req.user.id],
+    (err, rows) => {
+      if (err) {
+        return res.status(500).json({ error: 'Database error' });
+      }
+
+      const tests = (rows || []).map((row) => ({
+        id: row.id,
+        title: row.name,
+        type: row.type,
+        duration: row.duration,
+        testCode: row.test_code,
+        createdAt: row.created_at,
+        createdBy: row.created_by,
+        testUrl: `${TEST_PAGE_BASE_URL}/test/${row.id}`
+      }));
+
+      res.json({ tests });
+    }
+  );
+});
+
+app.delete('/api/tests/:id', authenticateToken, (req, res) => {
+  const testId = Number(req.params.id);
+
+  if (Number.isNaN(testId) || testId <= 0) {
+    return res.status(400).json({ error: 'Invalid test id' });
+  }
+
+  db.get(
+    'SELECT id, test_code, created_by FROM tests WHERE id = ?',
+    [testId],
+    (selectErr, existingTest) => {
+      if (selectErr) {
+        return res.status(500).json({ error: 'Database error' });
+      }
+
+      if (!existingTest) {
+        return res.status(404).json({ error: 'Test not found' });
+      }
+
+      if (existingTest.created_by !== req.user.id) {
+        return res.status(403).json({ error: 'You are not allowed to delete this test' });
+      }
+
+      db.run('DELETE FROM tests WHERE id = ?', [testId], function(deleteErr) {
+        if (deleteErr) {
+          return res.status(500).json({ error: 'Failed to delete test' });
+        }
+
+        db.run('DELETE FROM test_codes WHERE test_code = ?', [existingTest.test_code], (deleteCodeErr) => {
+          if (deleteCodeErr) {
+            return res.status(500).json({ error: 'Test deleted but failed to delete test code mapping' });
+          }
+
+          return res.json({
+            message: 'Test deleted successfully',
+            deletedTestId: testId
+          });
+        });
+      });
+    }
+  );
+});
+
+app.get('/api/tests/:id', (req, res) => {
+  const testId = Number(req.params.id);
+
+  if (Number.isNaN(testId) || testId <= 0) {
+    return res.status(400).json({ error: 'Invalid test id' });
+  }
+
+  db.get(
+    `
+      SELECT
+        id,
+        name,
+        type,
+        duration,
+        extension_config,
+        mcq_questions,
+        leetcode_questions,
+        test_code,
+        scoring_config,
+        created_at
+      FROM tests
+      WHERE id = ?
+    `,
+    [testId],
+    (err, row) => {
+      if (err) {
+        return res.status(500).json({ error: 'Database error' });
+      }
+
+      if (!row) {
+        return res.status(404).json({ error: 'Test not found' });
+      }
+
+      const safeParse = (value, fallback) => {
+        if (!value) {
+          return fallback;
+        }
+
+        try {
+          return JSON.parse(value);
+        } catch {
+          return fallback;
+        }
+      };
+
+      res.json({
+        test: {
+          id: row.id,
+          title: row.name,
+          type: row.type,
+          duration: row.duration,
+          testCode: row.test_code,
+          createdAt: row.created_at,
+          configuration: safeParse(row.extension_config, {}),
+          mcqQuestions: safeParse(row.mcq_questions, []),
+          leetcodeQuestions: safeParse(row.leetcode_questions, []),
+          scoringConfig: safeParse(row.scoring_config, {})
+        }
+      });
+    }
+  );
+});
+
 // In-memory storage for users and submissions
 let users = [];
 let submissions = [];
@@ -162,6 +459,7 @@ function saveSubmissions() {
 
 // Load submissions on startup
 loadSubmissions();
+syncTestCodesTable();
 
 // POST endpoint to receive submission data
 app.post('/api/submissions', authenticateToken, (req, res) => {
@@ -307,6 +605,10 @@ const server = app.listen(PORT, () => {
   console.log(`  POST /api/auth/register - Register new user`);
   console.log(`  POST /api/auth/login - Login user`);
   console.log(`  GET  /api/auth/me - Get current user info`);
+  console.log(`  POST /api/tests - Create test (requires auth)`);
+  console.log(`  GET  /api/tests - Get created tests (requires auth)`);
+  console.log(`  DELETE /api/tests/:id - Delete a test (requires auth)`);
+  console.log(`  GET  /api/tests/:id - Get a test by id`);
   console.log(`  POST /api/test - Submit test code (requires auth)`);
   console.log(`  POST /api/submissions - Submit data (requires auth)`);
   console.log(`  GET  /api/submissions - Get all submissions`);

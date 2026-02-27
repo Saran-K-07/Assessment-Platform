@@ -1,0 +1,932 @@
+import { useEffect, useState } from 'react'
+
+const protectedRoutes = ['/dashboard', '/test/add', '/test/manage']
+
+const createOption = () => ({ text: '', isCorrect: false, partialMarks: '' })
+const createMcqQuestion = () => ({
+  question: '',
+  options: [createOption(), createOption(), createOption(), createOption()],
+  useGeneralScoring: true,
+  rightMarks: 1,
+  negativeMarks: 0
+})
+const createLeetcodeQuestion = () => ({ url: '', maxMarks: '' })
+const createTestConfiguration = () => ({
+  restrictTabSwitching: false,
+  preventCopyPaste: false,
+  requireFullScreen: false
+})
+
+const getTestIdFromPath = (path) => {
+  const match = path.match(/^\/test\/(\d+)$/)
+  if (!match) {
+    return null
+  }
+
+  return Number(match[1])
+}
+
+function App() {
+  const [currentPath, setCurrentPath] = useState(window.location.pathname)
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [isLoading, setIsLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [user, setUser] = useState(null)
+  const [addTestLoading, setAddTestLoading] = useState(false)
+  const [addTestError, setAddTestError] = useState('')
+  const [addTestSuccess, setAddTestSuccess] = useState('')
+  const [testTitle, setTestTitle] = useState('')
+  const [testCode, setTestCode] = useState('')
+  const [testDuration, setTestDuration] = useState('')
+  const [mcqEnabled, setMcqEnabled] = useState(false)
+  const [mcqQuestions, setMcqQuestions] = useState([createMcqQuestion()])
+  const [mcqGeneralRightMarks, setMcqGeneralRightMarks] = useState('1')
+  const [mcqGeneralNegativeMarks, setMcqGeneralNegativeMarks] = useState('0')
+  const [leetcodeEnabled, setLeetcodeEnabled] = useState(false)
+  const [leetcodeQuestions, setLeetcodeQuestions] = useState([createLeetcodeQuestion()])
+  const [testConfiguration, setTestConfiguration] = useState(createTestConfiguration())
+  const [publicTest, setPublicTest] = useState(null)
+  const [publicTestLoading, setPublicTestLoading] = useState(false)
+  const [publicTestError, setPublicTestError] = useState('')
+  const [publicMcqAnswers, setPublicMcqAnswers] = useState({})
+  const [managedTests, setManagedTests] = useState([])
+  const [manageLoading, setManageLoading] = useState(false)
+  const [manageError, setManageError] = useState('')
+  const [manageSuccess, setManageSuccess] = useState('')
+
+  useEffect(() => {
+    const storedUser = localStorage.getItem('authUser')
+    const storedToken = localStorage.getItem('authToken')
+
+    if (storedUser && storedToken) {
+      try {
+        setUser(JSON.parse(storedUser))
+      } catch {
+        localStorage.removeItem('authUser')
+      }
+    }
+
+    const handlePopState = () => {
+      setCurrentPath(window.location.pathname)
+    }
+
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
+
+  useEffect(() => {
+    const publicTestId = getTestIdFromPath(currentPath)
+
+    if (user && currentPath === '/') {
+      navigateTo('/dashboard')
+      return
+    }
+
+    if (user && !protectedRoutes.includes(currentPath) && !publicTestId) {
+      navigateTo('/dashboard')
+    }
+  }, [user, currentPath])
+
+  useEffect(() => {
+    const publicTestId = getTestIdFromPath(currentPath)
+
+    if (!publicTestId) {
+      setPublicTest(null)
+      setPublicTestError('')
+      setPublicTestLoading(false)
+      setPublicMcqAnswers({})
+      return
+    }
+
+    const fetchTest = async () => {
+      setPublicTestLoading(true)
+      setPublicTestError('')
+      setPublicTest(null)
+
+      try {
+        const response = await fetch(`/api/tests/${publicTestId}`)
+        const data = await response.json()
+
+        if (!response.ok) {
+          setPublicTestError(data.error || 'Unable to load test')
+          return
+        }
+
+        setPublicTest(data.test)
+      } catch {
+        setPublicTestError('Unable to connect to server')
+      } finally {
+        setPublicTestLoading(false)
+      }
+    }
+
+    fetchTest()
+  }, [currentPath])
+
+  useEffect(() => {
+    if (currentPath !== '/test/manage' || !user) {
+      return
+    }
+
+    loadManagedTests()
+  }, [currentPath, user])
+
+  useEffect(() => {
+    if (!publicTest) {
+      setPublicMcqAnswers({})
+      return
+    }
+
+    const initialAnswers = {}
+    const questions = publicTest.mcqQuestions || []
+
+    questions.forEach((question, questionIndex) => {
+      const correctOptions = (question.options || [])
+        .map((option, optionIndex) => (option.isCorrect ? optionIndex : -1))
+        .filter((index) => index >= 0)
+
+      initialAnswers[questionIndex] = correctOptions.length > 1 ? [] : null
+    })
+
+    setPublicMcqAnswers(initialAnswers)
+  }, [publicTest])
+
+  const getQuestionSelectionMode = (question) => {
+    const correctCount = (question.options || []).filter((option) => option.isCorrect).length
+    return correctCount > 1 ? 'multiple' : 'single'
+  }
+
+  const selectMcqOption = (questionIndex, optionIndex, isMultiple) => {
+    setPublicMcqAnswers((previous) => {
+      if (isMultiple) {
+        const current = Array.isArray(previous[questionIndex]) ? previous[questionIndex] : []
+        const exists = current.includes(optionIndex)
+        const updated = exists
+          ? current.filter((index) => index !== optionIndex)
+          : [...current, optionIndex]
+
+        return {
+          ...previous,
+          [questionIndex]: updated
+        }
+      }
+
+      return {
+        ...previous,
+        [questionIndex]: optionIndex
+      }
+    })
+  }
+
+  const navigateTo = (path) => {
+    window.history.pushState({}, '', path)
+    setCurrentPath(path)
+  }
+
+  const loadManagedTests = async () => {
+    const token = localStorage.getItem('authToken')
+    if (!token) {
+      setManageError('Please login again')
+      return
+    }
+
+    setManageLoading(true)
+    setManageError('')
+
+    try {
+      const response = await fetch('/api/tests', {
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        setManageError(data.error || 'Unable to load tests')
+        return
+      }
+
+      setManagedTests(data.tests || [])
+    } catch {
+      setManageError('Unable to connect to server')
+    } finally {
+      setManageLoading(false)
+    }
+  }
+
+  const deleteManagedTest = async (testId) => {
+    const token = localStorage.getItem('authToken')
+    if (!token) {
+      setManageError('Please login again')
+      return
+    }
+
+    setManageError('')
+    setManageSuccess('')
+
+    try {
+      const response = await fetch(`/api/tests/${testId}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        setManageError(data.error || 'Unable to delete test')
+        return
+      }
+
+      setManageSuccess('Test deleted successfully')
+      setManagedTests((previous) => previous.filter((test) => test.id !== testId))
+    } catch {
+      setManageError('Unable to connect to server')
+    }
+  }
+
+  const renderManageTestPage = () => (
+    <section className="manage-tests-wrapper">
+      <div className="manage-tests-header">
+        <button type="button" onClick={loadManagedTests} disabled={manageLoading}>
+          {manageLoading ? 'Refreshing...' : 'Refresh'}
+        </button>
+      </div>
+
+      {manageError ? <p className="error">{manageError}</p> : null}
+      {manageSuccess ? <p className="success">{manageSuccess}</p> : null}
+
+      {manageLoading ? <p>Loading tests...</p> : null}
+
+      {!manageLoading && managedTests.length === 0 ? (
+        <p>No tests found. Create one from Add Test.</p>
+      ) : null}
+
+      {!manageLoading && managedTests.length > 0 ? (
+        <div className="manage-tests-list">
+          {managedTests.map((test) => (
+            <article key={test.id} className="manage-test-card">
+              <h3>{test.title}</h3>
+              <p>Test ID: {test.id}</p>
+              <p>Test Code: {test.testCode}</p>
+              <p>Duration: {test.duration} minutes</p>
+              <p>Type: {test.type}</p>
+              <div className="manage-test-actions">
+                <button type="button" onClick={() => window.open(test.testUrl, '_blank')}>
+                  Open Test
+                </button>
+                <button
+                  type="button"
+                  className="danger-button"
+                  onClick={() => deleteManagedTest(test.id)}
+                >
+                  Delete
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      ) : null}
+    </section>
+  )
+
+  const handleLogout = () => {
+    localStorage.removeItem('authToken')
+    localStorage.removeItem('authUser')
+    setUser(null)
+    navigateTo('/')
+  }
+
+  const addMcqQuestion = () => {
+    setMcqQuestions((previous) => [...previous, createMcqQuestion()])
+  }
+
+  const removeMcqQuestion = (questionIndex) => {
+    setMcqQuestions((previous) => {
+      if (previous.length <= 1) {
+        return previous
+      }
+
+      return previous.filter((_, index) => index !== questionIndex)
+    })
+  }
+
+  const addLeetcodeQuestion = () => {
+    setLeetcodeQuestions((previous) => [...previous, createLeetcodeQuestion()])
+  }
+
+  const removeLeetcodeQuestion = (questionIndex) => {
+    setLeetcodeQuestions((previous) => {
+      if (previous.length <= 1) {
+        return previous
+      }
+
+      return previous.filter((_, index) => index !== questionIndex)
+    })
+  }
+
+  const updateTestConfiguration = (key, value) => {
+    setTestConfiguration((previous) => ({
+      ...previous,
+      [key]: value
+    }))
+  }
+
+  const updateMcqQuestionField = (questionIndex, key, value) => {
+    setMcqQuestions((previous) =>
+      previous.map((item, index) =>
+        index === questionIndex ? { ...item, [key]: value } : item
+      )
+    )
+  }
+
+  const updateMcqOptionField = (questionIndex, optionIndex, key, value) => {
+    setMcqQuestions((previous) =>
+      previous.map((question, index) => {
+        if (index !== questionIndex) {
+          return question
+        }
+
+        const updatedOptions = question.options.map((option, currentOptionIndex) =>
+          currentOptionIndex === optionIndex ? { ...option, [key]: value } : option
+        )
+
+        return {
+          ...question,
+          options: updatedOptions
+        }
+      })
+    )
+  }
+
+  const updateLeetcodeQuestionField = (questionIndex, key, value) => {
+    setLeetcodeQuestions((previous) =>
+      previous.map((item, index) =>
+        index === questionIndex ? { ...item, [key]: value } : item
+      )
+    )
+  }
+
+  const resetAddTestForm = () => {
+    setTestTitle('')
+    setTestCode('')
+    setTestDuration('')
+    setMcqEnabled(false)
+    setMcqQuestions([createMcqQuestion()])
+    setMcqGeneralRightMarks('1')
+    setMcqGeneralNegativeMarks('0')
+    setLeetcodeEnabled(false)
+    setLeetcodeQuestions([createLeetcodeQuestion()])
+    setTestConfiguration(createTestConfiguration())
+  }
+
+  const handleAddTestSubmit = async (event) => {
+    event.preventDefault()
+    setAddTestError('')
+    setAddTestSuccess('')
+
+    const token = localStorage.getItem('authToken')
+    if (!token) {
+      setAddTestError('Please login again')
+      return
+    }
+
+    setAddTestLoading(true)
+
+    const payload = {
+      title: testTitle,
+      testCode,
+      duration: Number(testDuration),
+      configuration: testConfiguration,
+      mcq: {
+        enabled: mcqEnabled,
+        generalScoring: {
+          rightMarks: Number(mcqGeneralRightMarks || 1),
+          negativeMarks: Number(mcqGeneralNegativeMarks || 0)
+        },
+        questions: mcqEnabled
+          ? mcqQuestions.map((question) => ({
+              question: question.question,
+              useGeneralScoring: question.useGeneralScoring,
+              rightMarks: question.useGeneralScoring
+                ? Number(mcqGeneralRightMarks || 1)
+                : Number(question.rightMarks || 1),
+              negativeMarks: question.useGeneralScoring
+                ? Number(mcqGeneralNegativeMarks || 0)
+                : Number(question.negativeMarks || 0),
+              options: question.options.map((option) => ({
+                text: option.text,
+                isCorrect: option.isCorrect,
+                partialMarks: option.partialMarks === '' ? null : Number(option.partialMarks)
+              }))
+            }))
+          : []
+      },
+      leetcode: {
+        enabled: leetcodeEnabled,
+        questions: leetcodeEnabled
+          ? leetcodeQuestions.map((question) => ({
+              url: question.url,
+              maxMarks: Number(question.maxMarks || 0)
+            }))
+          : []
+      }
+    }
+
+    try {
+      const response = await fetch('/api/tests', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify(payload)
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        setAddTestError(data.error || 'Unable to create test')
+        return
+      }
+
+      setAddTestSuccess(`Test created successfully (ID: ${data.testId})`)
+      resetAddTestForm()
+    } catch (requestError) {
+      setAddTestError('Unable to connect to server')
+    } finally {
+      setAddTestLoading(false)
+    }
+  }
+
+  const renderAddTestPage = () => (
+    <form onSubmit={handleAddTestSubmit} className="form section-form">
+      <label htmlFor="test-title">Test Title</label>
+      <input
+        id="test-title"
+        value={testTitle}
+        onChange={(event) => setTestTitle(event.target.value)}
+        required
+      />
+
+      <label htmlFor="test-code">Test Code</label>
+      <input
+        id="test-code"
+        value={testCode}
+        onChange={(event) => setTestCode(event.target.value)}
+        required
+      />
+
+      <label htmlFor="test-duration">Test Duration (minutes)</label>
+      <input
+        id="test-duration"
+        type="number"
+        min="1"
+        value={testDuration}
+        onChange={(event) => setTestDuration(event.target.value)}
+        required
+      />
+
+      <label className="checkbox-row">
+        <input
+          type="checkbox"
+          checked={mcqEnabled}
+          onChange={(event) => setMcqEnabled(event.target.checked)}
+        />
+        Add MCQ (Optional)
+      </label>
+
+      {mcqEnabled ? (
+        <section className="subsection">
+          <h3>MCQ Settings</h3>
+
+          <label htmlFor="mcq-general-right">General Right Marks (Default: 1)</label>
+          <input
+            id="mcq-general-right"
+            type="number"
+            step="0.01"
+            value={mcqGeneralRightMarks}
+            onChange={(event) => setMcqGeneralRightMarks(event.target.value)}
+          />
+
+          <label htmlFor="mcq-general-negative">General Negative Marks (Default: 0)</label>
+          <input
+            id="mcq-general-negative"
+            type="number"
+            step="0.01"
+            value={mcqGeneralNegativeMarks}
+            onChange={(event) => setMcqGeneralNegativeMarks(event.target.value)}
+          />
+
+          {mcqQuestions.map((question, questionIndex) => (
+            <div key={`mcq-${questionIndex}`} className="question-card">
+              <h4>MCQ Question {questionIndex + 1}</h4>
+              <button
+                type="button"
+                className="danger-button"
+                onClick={() => removeMcqQuestion(questionIndex)}
+                disabled={mcqQuestions.length <= 1}
+              >
+                Remove MCQ Question
+              </button>
+              <label>Question</label>
+              <input
+                value={question.question}
+                onChange={(event) =>
+                  updateMcqQuestionField(questionIndex, 'question', event.target.value)
+                }
+              />
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={question.useGeneralScoring}
+                  onChange={(event) =>
+                    updateMcqQuestionField(questionIndex, 'useGeneralScoring', event.target.checked)
+                  }
+                />
+                Use general marks for this question
+              </label>
+
+              {!question.useGeneralScoring ? (
+                <>
+                  <label>Right Marks (Question-level)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={question.rightMarks}
+                    onChange={(event) =>
+                      updateMcqQuestionField(questionIndex, 'rightMarks', event.target.value)
+                    }
+                  />
+
+                  <label>Negative Marks (Question-level)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={question.negativeMarks}
+                    onChange={(event) =>
+                      updateMcqQuestionField(questionIndex, 'negativeMarks', event.target.value)
+                    }
+                  />
+                </>
+              ) : null}
+
+              <h5>Options</h5>
+              {question.options.map((option, optionIndex) => (
+                <div key={`option-${questionIndex}-${optionIndex}`} className="option-row">
+                  <input
+                    placeholder={`Option ${optionIndex + 1}`}
+                    value={option.text}
+                    onChange={(event) =>
+                      updateMcqOptionField(questionIndex, optionIndex, 'text', event.target.value)
+                    }
+                  />
+                  <label className="checkbox-row compact-row">
+                    <input
+                      type="checkbox"
+                      checked={option.isCorrect}
+                      onChange={(event) =>
+                        updateMcqOptionField(questionIndex, optionIndex, 'isCorrect', event.target.checked)
+                      }
+                    />
+                    Correct
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="Partial marks (optional)"
+                    value={option.partialMarks}
+                    onChange={(event) =>
+                      updateMcqOptionField(questionIndex, optionIndex, 'partialMarks', event.target.value)
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+          ))}
+
+          <button type="button" onClick={addMcqQuestion}>
+            Add MCQ Question
+          </button>
+        </section>
+      ) : null}
+
+      <label className="checkbox-row">
+        <input
+          type="checkbox"
+          checked={leetcodeEnabled}
+          onChange={(event) => setLeetcodeEnabled(event.target.checked)}
+        />
+        Add Leetcode Question (Optional)
+      </label>
+
+      {leetcodeEnabled ? (
+        <section className="subsection">
+          <h3>Leetcode Questions</h3>
+          {leetcodeQuestions.map((question, index) => (
+            <div key={`leetcode-${index}`} className="question-card">
+              <h4>Leetcode Question {index + 1}</h4>
+              <button
+                type="button"
+                className="danger-button"
+                onClick={() => removeLeetcodeQuestion(index)}
+                disabled={leetcodeQuestions.length <= 1}
+              >
+                Remove Leetcode Question
+              </button>
+
+              <label>Leetcode URL</label>
+              <input
+                value={question.url}
+                onChange={(event) =>
+                  updateLeetcodeQuestionField(index, 'url', event.target.value)
+                }
+              />
+
+              <label>Max Marks</label>
+              <input
+                type="number"
+                step="0.01"
+                value={question.maxMarks}
+                onChange={(event) =>
+                  updateLeetcodeQuestionField(index, 'maxMarks', event.target.value)
+                }
+              />
+              <p className="muted-text">
+                Score formula: (passed testcases / total testcases) * max marks
+              </p>
+            </div>
+          ))}
+
+          <button type="button" onClick={addLeetcodeQuestion}>
+            Add Leetcode Question
+          </button>
+        </section>
+      ) : null}
+
+      <section className="subsection">
+        <h3>Test Configuration</h3>
+        <label className="checkbox-row">
+          <input
+            type="checkbox"
+            checked={testConfiguration.restrictTabSwitching}
+            onChange={(event) =>
+              updateTestConfiguration('restrictTabSwitching', event.target.checked)
+            }
+          />
+          Restrict tab switching
+        </label>
+        <label className="checkbox-row">
+          <input
+            type="checkbox"
+            checked={testConfiguration.preventCopyPaste}
+            onChange={(event) =>
+              updateTestConfiguration('preventCopyPaste', event.target.checked)
+            }
+          />
+          Prevent copy and paste
+        </label>
+        <label className="checkbox-row">
+          <input
+            type="checkbox"
+            checked={testConfiguration.requireFullScreen}
+            onChange={(event) =>
+              updateTestConfiguration('requireFullScreen', event.target.checked)
+            }
+          />
+          Require full screen mode
+        </label>
+      </section>
+
+      <button type="submit" disabled={addTestLoading}>
+        {addTestLoading ? 'Saving...' : 'Create Test'}
+      </button>
+
+      {addTestError ? <p className="error">{addTestError}</p> : null}
+      {addTestSuccess ? <p className="success">{addTestSuccess}</p> : null}
+    </form>
+  )
+
+  const handleSubmit = async (event) => {
+    event.preventDefault()
+    setError('')
+    setUser(null)
+    setIsLoading(true)
+
+    try {
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          email,
+          password
+        })
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        setError(data.error || 'Login failed')
+        return
+      }
+
+      localStorage.setItem('authToken', data.token)
+      localStorage.setItem('authUser', JSON.stringify(data.user))
+      setUser(data.user)
+      navigateTo('/dashboard')
+    } catch (requestError) {
+      setError('Unable to connect to server')
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const publicTestId = getTestIdFromPath(currentPath)
+
+  if (publicTestId) {
+    return (
+      <main className="page">
+        <section className="card public-test-card">
+          {publicTestLoading ? <p>Loading test...</p> : null}
+          {!publicTestLoading && publicTestError ? <p className="error">{publicTestError}</p> : null}
+          {!publicTestLoading && !publicTestError && publicTest ? (
+            <>
+              <h1>{publicTest.title}</h1>
+              <p>Test ID: {publicTest.id}</p>
+              <p>Test Code: {publicTest.testCode}</p>
+              <p>Duration: {publicTest.duration} minutes</p>
+              <p>Type: {publicTest.type}</p>
+              <p>MCQ Questions: {publicTest.mcqQuestions?.length || 0}</p>
+              <p>Leetcode Questions: {publicTest.leetcodeQuestions?.length || 0}</p>
+
+              {(publicTest.mcqQuestions || []).length > 0 ? (
+                <section className="public-mcq-section">
+                  <h2>MCQ Section</h2>
+                  {(() => {
+                    const allQuestions = publicTest.mcqQuestions || []
+                    const queryValue = Number(new URLSearchParams(window.location.search).get('q'))
+                    const requestedQuestionIndex = Number.isNaN(queryValue)
+                      ? 0
+                      : Math.max(0, queryValue - 1)
+                    const safeQuestionIndex = Math.min(requestedQuestionIndex, allQuestions.length - 1)
+                    const question = allQuestions[safeQuestionIndex]
+                    const questionIndex = safeQuestionIndex
+                    const selectionMode = getQuestionSelectionMode(question)
+                    const selectedValue = publicMcqAnswers[questionIndex]
+
+                    return (
+                      <article key={`public-mcq-${questionIndex}`} className="public-mcq-card">
+                        <p className="muted-text">
+                          Question {questionIndex + 1} of {allQuestions.length}
+                        </p>
+                        <h3>
+                          Q{questionIndex + 1}. {question.question || 'Untitled Question'}
+                        </h3>
+                        <p className="muted-text">
+                          {selectionMode === 'multiple'
+                            ? 'Select one or more options'
+                            : 'Select one option'}
+                        </p>
+
+                        <div className="public-options-list">
+                          {(question.options || []).map((option, optionIndex) => {
+                            const isSelected = selectionMode === 'multiple'
+                              ? Array.isArray(selectedValue) && selectedValue.includes(optionIndex)
+                              : selectedValue === optionIndex
+
+                            return (
+                              <label
+                                key={`public-option-${questionIndex}-${optionIndex}`}
+                                className={`public-option ${isSelected ? 'selected-option' : ''}`}
+                              >
+                                <input
+                                  type={selectionMode === 'multiple' ? 'checkbox' : 'radio'}
+                                  name={`public-mcq-${questionIndex}`}
+                                  checked={Boolean(isSelected)}
+                                  onChange={() =>
+                                    selectMcqOption(
+                                      questionIndex,
+                                      optionIndex,
+                                      selectionMode === 'multiple'
+                                    )
+                                  }
+                                />
+                                <span>{option.text || `Option ${optionIndex + 1}`}</span>
+                              </label>
+                            )
+                          })}
+                        </div>
+                        <p className="muted-text">Use extension overlay buttons for question navigation.</p>
+                      </article>
+                    )
+                  })()}
+                </section>
+              ) : null}
+            </>
+          ) : null}
+        </section>
+      </main>
+    )
+  }
+
+  if (user && protectedRoutes.includes(currentPath)) {
+    let pageTitle = 'Dashboard'
+
+    if (currentPath === '/test/add') {
+      pageTitle = 'Add Test'
+    }
+
+    if (currentPath === '/test/manage') {
+      pageTitle = 'Manage Test'
+    }
+
+    let content = (
+      <>
+        <p className="success">Welcome, {user.email}</p>
+      </>
+    )
+
+    if (currentPath === '/test/add') {
+      content = renderAddTestPage()
+    }
+
+    if (currentPath === '/test/manage') {
+      content = renderManageTestPage()
+    }
+
+    return (
+      <main className="app-layout">
+        <aside className="sidebar">
+          <p className="sidebar-title">Test</p>
+          <button
+            type="button"
+            className="nav-button"
+            onClick={() => navigateTo('/test/add')}
+          >
+            Add Test
+          </button>
+          <button
+            type="button"
+            className="nav-button"
+            onClick={() => navigateTo('/test/manage')}
+          >
+            Manage Test
+          </button>
+        </aside>
+
+        <section className="content">
+          <h1>{pageTitle}</h1>
+          {content}
+          <button type="button" onClick={handleLogout}>
+            Logout
+          </button>
+        </section>
+      </main>
+    )
+  }
+
+  return (
+    <main className="page">
+      <section className="card">
+        <h1>Login</h1>
+        <form onSubmit={handleSubmit} className="form">
+          <label htmlFor="email">Email</label>
+          <input
+            id="email"
+            type="email"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            required
+          />
+
+          <label htmlFor="password">Password</label>
+          <input
+            id="password"
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            required
+          />
+
+          <button type="submit" disabled={isLoading}>
+            {isLoading ? 'Signing in...' : 'Sign In'}
+          </button>
+        </form>
+
+        {error ? <p className="error">{error}</p> : null}
+
+        {user ? (
+          <p className="success">Logged in as {user.email}</p>
+        ) : null}
+      </section>
+    </main>
+  )
+}
+
+export default App

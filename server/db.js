@@ -83,6 +83,8 @@ db.serialize(() => {
   db.run(`ALTER TABLE tests ADD COLUMN deadline DATETIME`, () => {});
   db.run(`ALTER TABLE tests ADD COLUMN mcq_questions TEXT`, () => {});
   db.run(`ALTER TABLE tests ADD COLUMN leetcode_questions TEXT`, () => {});
+  db.run(`ALTER TABLE tests ADD COLUMN test_code TEXT`, () => {});
+  db.run(`ALTER TABLE tests ADD COLUMN scoring_config TEXT`, () => {});
 
   console.log('Database tables created or already exist.');
 });

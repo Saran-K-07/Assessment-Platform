@@ -70,6 +70,14 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function getCurrentUser() {
+    return new Promise((resolve) => {
+      chrome.storage.local.get(['user'], (result) => {
+        resolve(result.user || null);
+      });
+    });
+  }
+
   // Login function
   async function login(email, password) {
     try {
@@ -129,6 +137,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       console.log('Popup: Getting token...');
       const token = await getToken();
+      const currentUser = await getCurrentUser();
       console.log('Popup: Token retrieved:', token ? 'present' : 'missing');
 
       if (!token) {
@@ -152,6 +161,37 @@ document.addEventListener('DOMContentLoaded', () => {
       console.log('Popup: Test response:', data);
 
       if (response.ok) {
+        const testIdMatch = data.testUrl && data.testUrl.match(/\/test\/(\d+)/);
+        const testId = testIdMatch ? Number(testIdMatch[1]) : null;
+
+        if (testId) {
+          try {
+            const testDetailsResponse = await fetch(`http://localhost:3000/api/tests/${testId}`);
+            const testDetailsData = await testDetailsResponse.json();
+
+            if (testDetailsResponse.ok && testDetailsData.test) {
+              const navigationData = {
+                testId,
+                testUrl: data.testUrl,
+                mcqQuestions: testDetailsData.test.mcqQuestions || [],
+                leetcodeQuestions: testDetailsData.test.leetcodeQuestions || [],
+                durationMinutes: Number(testDetailsData.test.duration || 0),
+                userEmail: currentUser?.email || '',
+                currentMcqIndex: 0,
+                currentLeetcodeIndex: -1,
+                phase: 'mcq',
+                startedAt: new Date().toISOString()
+              };
+
+              chrome.storage.local.set({
+                testNavigationData: navigationData
+              });
+            }
+          } catch (navigationError) {
+            console.error('Popup: Failed to preload navigation data:', navigationError);
+          }
+        }
+
         // Open the test URL in a new tab using Chrome API
         console.log('Popup: Opening new tab with URL:', data.testUrl);
         chrome.tabs.create({ url: data.testUrl }, (tab) => {

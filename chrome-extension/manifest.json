@@ -4,7 +4,7 @@
   "version": "1.0",
   "description": "Tracks LeetCode submissions and sends data to server",
   "permissions": ["storage", "activeTab", "notifications", "tabs"],
-  "host_permissions": ["https://leetcode.com/*", "http://localhost:3000/*"],
+  "host_permissions": ["https://leetcode.com/*", "http://localhost:3000/*", "http://localhost:5173/*"],
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
