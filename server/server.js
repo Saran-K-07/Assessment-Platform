@@ -171,6 +171,210 @@ function syncTestCodesTable() {
   });
 }
 
+function safeParseJson(value, fallback) {
+  if (!value) {
+    return fallback;
+  }
+
+  try {
+    return JSON.parse(value);
+  } catch {
+    return fallback;
+  }
+}
+
+function toFiniteNumber(value, fallback = 0) {
+  const numericValue = Number(value);
+  if (!Number.isFinite(numericValue)) {
+    return fallback;
+  }
+
+  return numericValue;
+}
+
+function roundScore(value) {
+  return Math.round((toFiniteNumber(value, 0) + Number.EPSILON) * 100) / 100;
+}
+
+function normalizeSelectedOptionIndexes(selectedOptionIndexes) {
+  if (Array.isArray(selectedOptionIndexes)) {
+    return [...new Set(selectedOptionIndexes
+      .map((index) => Number(index))
+      .filter((index) => Number.isInteger(index) && index >= 0))];
+  }
+
+  if (Number.isInteger(selectedOptionIndexes) && selectedOptionIndexes >= 0) {
+    return [selectedOptionIndexes];
+  }
+
+  return [];
+}
+
+function buildMcqScoreBreakdown(mcqQuestions, mcqAnswers) {
+  const questions = Array.isArray(mcqQuestions) ? mcqQuestions : [];
+  const answerMap = mcqAnswers && typeof mcqAnswers === 'object' ? mcqAnswers : {};
+
+  const questionBreakdown = questions.map((question, questionIndex) => {
+    const options = Array.isArray(question?.options) ? question.options : [];
+    const selectedOptionIndexes = normalizeSelectedOptionIndexes(answerMap[questionIndex]);
+    const correctOptionIndexes = options
+      .map((option, optionIndex) => (option?.isCorrect ? optionIndex : -1))
+      .filter((optionIndex) => optionIndex >= 0);
+
+    const rightMarks = toFiniteNumber(question?.rightMarks, 1);
+    const negativeMarks = toFiniteNumber(question?.negativeMarks, 0);
+    const normalizedNegativeScore = negativeMarks > 0 ? -negativeMarks : negativeMarks;
+
+    const selectedSet = new Set(selectedOptionIndexes);
+    const correctSet = new Set(correctOptionIndexes);
+
+    const isUnanswered = selectedOptionIndexes.length === 0;
+    const selectedOnlyCorrect = selectedOptionIndexes.every((optionIndex) => correctSet.has(optionIndex));
+    const exactMatch =
+      selectedOnlyCorrect &&
+      selectedOptionIndexes.length > 0 &&
+      selectedOptionIndexes.length === correctOptionIndexes.length;
+    const hasWrongSelection = selectedOptionIndexes.some((optionIndex) => !correctSet.has(optionIndex));
+
+    const partialMarksFromSelections = selectedOptionIndexes.reduce((sum, optionIndex) => {
+      const option = options[optionIndex];
+      if (!option) {
+        return sum;
+      }
+
+      return sum + toFiniteNumber(option.partialMarks, 0);
+    }, 0);
+
+    let status = 'incorrect';
+    let scoreAwarded = normalizedNegativeScore;
+
+    if (isUnanswered) {
+      status = 'unanswered';
+      scoreAwarded = 0;
+    } else if (exactMatch) {
+      status = 'correct';
+      scoreAwarded = rightMarks;
+    } else if (partialMarksFromSelections > 0 && !hasWrongSelection) {
+      status = 'partial';
+      scoreAwarded = partialMarksFromSelections;
+    }
+
+    const selectedOptions = selectedOptionIndexes.map((optionIndex) => ({
+      index: optionIndex,
+      text: options[optionIndex]?.text || `Option ${optionIndex + 1}`,
+      isCorrect: Boolean(options[optionIndex]?.isCorrect)
+    }));
+
+    const correctOptions = correctOptionIndexes.map((optionIndex) => ({
+      index: optionIndex,
+      text: options[optionIndex]?.text || `Option ${optionIndex + 1}`
+    }));
+
+    return {
+      questionIndex,
+      question: question?.question || `Question ${questionIndex + 1}`,
+      selectedOptionIndexes,
+      correctOptionIndexes,
+      selectedOptions,
+      correctOptions,
+      rightMarks: roundScore(rightMarks),
+      negativeMarks: roundScore(negativeMarks),
+      scoreAwarded: roundScore(scoreAwarded),
+      maxScore: roundScore(rightMarks),
+      status
+    };
+  });
+
+  const totalScore = roundScore(questionBreakdown.reduce((sum, item) => sum + item.scoreAwarded, 0));
+  const maxScore = roundScore(questionBreakdown.reduce((sum, item) => sum + item.maxScore, 0));
+
+  return {
+    totalScore,
+    maxScore,
+    questionBreakdown
+  };
+}
+
+function buildLeetcodeScoreBreakdown(leetcodeQuestions, latestLeetcodeSubmission) {
+  const questions = Array.isArray(leetcodeQuestions) ? leetcodeQuestions : [];
+  const latestSubmission = latestLeetcodeSubmission && typeof latestLeetcodeSubmission === 'object'
+    ? latestLeetcodeSubmission
+    : null;
+
+  const matchingQuestion = latestSubmission
+    ? questions.find((question, index) => {
+      const configuredUrl = String(question?.url || '').trim();
+      const submittedUrl = String(latestSubmission?.questionUrl || '').trim();
+
+      if (configuredUrl && submittedUrl && submittedUrl.startsWith(configuredUrl)) {
+        return true;
+      }
+
+      return Number(latestSubmission?.questionIndex) === index;
+    })
+    : null;
+
+  const fallbackQuestion = questions[0] || null;
+  const effectiveQuestion = matchingQuestion || fallbackQuestion;
+  const maxScore = roundScore(toFiniteNumber(effectiveQuestion?.maxMarks, 0));
+
+  const passed = toFiniteNumber(latestSubmission?.testCases?.passed, 0);
+  const total = toFiniteNumber(latestSubmission?.testCases?.total, 0);
+  const acceptedByStatus = String(latestSubmission?.status || '').toLowerCase() === 'accepted';
+  const ratio = total > 0
+    ? Math.max(0, Math.min(1, passed / total))
+    : acceptedByStatus
+      ? 1
+      : 0;
+
+  const awardedScore = roundScore(maxScore * ratio);
+
+  return {
+    totalScore: awardedScore,
+    maxScore,
+    latestSubmission: latestSubmission
+      ? {
+          status: latestSubmission.status || 'unknown',
+          problemName: latestSubmission.problemName || null,
+          questionUrl: latestSubmission.questionUrl || null,
+          language: latestSubmission.language || null,
+          runtime: latestSubmission.runtime || null,
+          memory: latestSubmission.memory || null,
+          code: latestSubmission.code || null,
+          timestamp: latestSubmission.timestamp || null,
+          testCases: {
+            passed,
+            total
+          },
+          scoreAwarded: awardedScore,
+          maxScore
+        }
+      : null
+  };
+}
+
+function buildSubmissionScoredResult(testRow, submissionAnswerPayload) {
+  const answers = submissionAnswerPayload?.answers || {};
+  const mcqAnswers = answers?.mcqAnswers || {};
+  const latestLeetcodeSubmission = answers?.latestLeetcodeSubmission || null;
+
+  const mcqQuestions = safeParseJson(testRow?.mcq_questions, []);
+  const leetcodeQuestions = safeParseJson(testRow?.leetcode_questions, []);
+
+  const mcq = buildMcqScoreBreakdown(mcqQuestions, mcqAnswers);
+  const leetcode = buildLeetcodeScoreBreakdown(leetcodeQuestions, latestLeetcodeSubmission);
+
+  return {
+    submittedByEmail: submissionAnswerPayload?.submittedByEmail || null,
+    startedAt: submissionAnswerPayload?.startedAt || null,
+    submittedAt: submissionAnswerPayload?.submittedAt || null,
+    mcq,
+    leetcode,
+    totalScore: roundScore(mcq.totalScore + leetcode.totalScore),
+    maxScore: roundScore(mcq.maxScore + leetcode.maxScore)
+  };
+}
+
 app.post('/api/tests', authenticateToken, (req, res) => {
   try {
     const {
@@ -281,6 +485,156 @@ app.post('/api/tests', authenticateToken, (req, res) => {
   }
 });
 
+app.put('/api/tests/:id', authenticateToken, (req, res) => {
+  const testId = Number(req.params.id);
+
+  if (Number.isNaN(testId) || testId <= 0) {
+    return res.status(400).json({ error: 'Invalid test id' });
+  }
+
+  const {
+    title,
+    testCode,
+    duration,
+    configuration,
+    mcq,
+    leetcode
+  } = req.body || {};
+
+  if (!title || !testCode || !duration) {
+    return res.status(400).json({
+      error: 'Test title, test code and test duration are required'
+    });
+  }
+
+  const parsedDuration = Number(duration);
+  if (Number.isNaN(parsedDuration) || parsedDuration <= 0) {
+    return res.status(400).json({ error: 'Test duration must be a positive number' });
+  }
+
+  const mcqEnabled = Boolean(mcq?.enabled);
+  const leetcodeEnabled = Boolean(leetcode?.enabled);
+
+  let testType = 'manual';
+  if (mcqEnabled && leetcodeEnabled) {
+    testType = 'both';
+  } else if (mcqEnabled) {
+    testType = 'mcq';
+  } else if (leetcodeEnabled) {
+    testType = 'coding';
+  }
+
+  const mcqQuestions = mcqEnabled ? (mcq?.questions || []) : [];
+  const leetcodeQuestions = leetcodeEnabled ? (leetcode?.questions || []) : [];
+
+  db.get(
+    'SELECT id, test_code, created_by FROM tests WHERE id = ?',
+    [testId],
+    (selectErr, existingTest) => {
+      if (selectErr) {
+        return res.status(500).json({ error: 'Database error' });
+      }
+
+      if (!existingTest) {
+        return res.status(404).json({ error: 'Test not found' });
+      }
+
+      if (existingTest.created_by !== req.user.id) {
+        return res.status(403).json({ error: 'You are not allowed to edit this test' });
+      }
+
+      db.get(
+        'SELECT id FROM tests WHERE test_code = ? AND id != ?',
+        [testCode, testId],
+        (codeErr, duplicateTest) => {
+          if (codeErr) {
+            return res.status(500).json({ error: 'Database error while checking test code' });
+          }
+
+          if (duplicateTest) {
+            return res.status(400).json({ error: 'Test code already exists' });
+          }
+
+          const updateQuery = `
+            UPDATE tests
+            SET
+              name = ?,
+              type = ?,
+              duration = ?,
+              extension_config = ?,
+              mcq_questions = ?,
+              leetcode_questions = ?,
+              test_code = ?,
+              scoring_config = ?
+            WHERE id = ?
+          `;
+
+          const updateValues = [
+            title,
+            testType,
+            parsedDuration,
+            JSON.stringify(configuration || {}),
+            JSON.stringify(mcqQuestions),
+            JSON.stringify(leetcodeQuestions),
+            testCode,
+            JSON.stringify({
+              mcqGeneral: mcq?.generalScoring || { rightMarks: 1, negativeMarks: 0 }
+            }),
+            testId
+          ];
+
+          db.run(updateQuery, updateValues, function(updateErr) {
+            if (updateErr) {
+              return res.status(500).json({ error: 'Failed to update test' });
+            }
+
+            const testUrl = `${TEST_PAGE_BASE_URL}/test/${testId}`;
+
+            db.run(
+              `
+                INSERT INTO test_codes (test_code, test_url)
+                VALUES (?, ?)
+                ON CONFLICT(test_code) DO UPDATE SET
+                  test_url = excluded.test_url
+              `,
+              [testCode, testUrl],
+              (upsertCodeErr) => {
+                if (upsertCodeErr) {
+                  return res.status(500).json({ error: 'Test updated but failed to sync test code mapping' });
+                }
+
+                if (existingTest.test_code === testCode) {
+                  return res.json({
+                    message: 'Test updated successfully',
+                    testId,
+                    testUrl
+                  });
+                }
+
+                db.run(
+                  'DELETE FROM test_codes WHERE test_code = ?',
+                  [existingTest.test_code],
+                  (deleteOldCodeErr) => {
+                    if (deleteOldCodeErr) {
+                      return res.status(500).json({ error: 'Test updated but failed to remove old test code mapping' });
+                    }
+
+                    return res.json({
+                      message: 'Test updated successfully',
+                      testId,
+                      testUrl
+                    });
+                  }
+                );
+              }
+            );
+          });
+        }
+      );
+    }
+  );
+});
+
 app.get('/api/tests', authenticateToken, (req, res) => {
   db.all(
     `
@@ -361,6 +715,82 @@ app.delete('/api/tests/:id', authenticateToken, (req, res) => {
   );
 });
 
+app.get('/api/tests/:id/submissions', authenticateToken, (req, res) => {
+  const testId = Number(req.params.id);
+
+  if (Number.isNaN(testId) || testId <= 0) {
+    return res.status(400).json({ error: 'Invalid test id' });
+  }
+
+  db.get(
+    `
+      SELECT
+        id,
+        created_by,
+        mcq_questions,
+        leetcode_questions,
+        scoring_config
+      FROM tests
+      WHERE id = ?
+    `,
+    [testId],
+    (testErr, testRow) => {
+      if (testErr) {
+        return res.status(500).json({ error: 'Database error while loading test' });
+      }
+
+      if (!testRow) {
+        return res.status(404).json({ error: 'Test not found' });
+      }
+
+      if (testRow.created_by !== req.user.id) {
+        return res.status(403).json({ error: 'You are not allowed to view submissions for this test' });
+      }
+
+      db.all(
+        `
+          SELECT
+            id,
+            user_id,
+            answer,
+            submitted_at
+          FROM submissions
+          WHERE test_id = ?
+          ORDER BY submitted_at DESC, id DESC
+        `,
+        [testId],
+        (submissionErr, rows) => {
+          if (submissionErr) {
+            return res.status(500).json({ error: 'Database error while loading submissions' });
+          }
+
+          const submissions = (rows || []).map((row) => {
+            const parsedAnswer = safeParseJson(row.answer, {});
+            const scoredResult = buildSubmissionScoredResult(testRow, parsedAnswer);
+
+            return {
+              id: row.id,
+              userId: row.user_id,
+              submittedAt: row.submitted_at,
+              type: parsedAnswer?.type || 'combined',
+              submittedByEmail: parsedAnswer?.submittedByEmail || null,
+              startedAt: parsedAnswer?.startedAt || null,
+              rawAnswers: parsedAnswer?.answers || {},
+              scoredResult
+            };
+          });
+
+          return res.json({
+            testId,
+            totalSubmissions: submissions.length,
+            submissions
+          });
+        }
+      );
+    }
+  );
+});
+
 app.get('/api/tests/:id', (req, res) => {
   const testId = Number(req.params.id);
 
@@ -394,18 +824,6 @@ app.get('/api/tests/:id', (req, res) => {
         return res.status(404).json({ error: 'Test not found' });
       }
 
-      const safeParse = (value, fallback) => {
-        if (!value) {
-          return fallback;
-        }
-
-        try {
-          return JSON.parse(value);
-        } catch {
-          return fallback;
-        }
-      };
-
       res.json({
         test: {
           id: row.id,
@@ -414,10 +832,10 @@ app.get('/api/tests/:id', (req, res) => {
           duration: row.duration,
           testCode: row.test_code,
           createdAt: row.created_at,
-          configuration: safeParse(row.extension_config, {}),
-          mcqQuestions: safeParse(row.mcq_questions, []),
-          leetcodeQuestions: safeParse(row.leetcode_questions, []),
-          scoringConfig: safeParse(row.scoring_config, {})
+          configuration: safeParseJson(row.extension_config, {}),
+          mcqQuestions: safeParseJson(row.mcq_questions, []),
+          leetcodeQuestions: safeParseJson(row.leetcode_questions, []),
+          scoringConfig: safeParseJson(row.scoring_config, {})
         }
       });
     }
@@ -459,54 +877,43 @@ app.post('/api/tests/:id/submit', (req, res) => {
       return res.status(404).json({ error: 'Test not found' });
     }
 
-    const rowsToInsert = [];
-
-    Object.entries(mcqAnswers).forEach(([questionIndex, selectedOptionIndexes]) => {
+    const normalizedMcqAnswers = Object.entries(mcqAnswers).reduce((accumulator, [questionIndex, selectedOptionIndexes]) => {
       const parsedQuestionIndex = Number(questionIndex);
-      rowsToInsert.push({
-        userId: authenticatedUserId,
-        testId,
-        questionId: Number.isNaN(parsedQuestionIndex) ? null : parsedQuestionIndex + 1,
-        answer: JSON.stringify({
-          type: 'mcq',
-          submittedByEmail,
-          questionIndex: Number.isNaN(parsedQuestionIndex) ? null : parsedQuestionIndex,
-          selectedOptionIndexes: Array.isArray(selectedOptionIndexes) ? selectedOptionIndexes : []
-        }),
-        isCorrect: null,
-        submittedAt
-      });
-    });
+      if (Number.isNaN(parsedQuestionIndex)) {
+        return accumulator;
+      }
 
-    if (latestLeetcodeSubmission && typeof latestLeetcodeSubmission === 'object') {
-      rowsToInsert.push({
-        userId: authenticatedUserId,
-        testId,
-        questionId: null,
-        answer: JSON.stringify({
-          type: 'leetcode',
-          submittedByEmail,
-          submission: latestLeetcodeSubmission
-        }),
-        isCorrect: null,
-        submittedAt
-      });
-    }
+      accumulator[parsedQuestionIndex] = Array.isArray(selectedOptionIndexes)
+        ? selectedOptionIndexes
+        : [];
 
-    if (rowsToInsert.length === 0) {
-      rowsToInsert.push({
-        userId: authenticatedUserId,
-        testId,
-        questionId: null,
-        answer: JSON.stringify({
-          type: 'session',
-          submittedByEmail,
-          note: 'No answers were captured for this attempt'
-        }),
-        isCorrect: null,
-        submittedAt
-      });
-    }
+      return accumulator;
+    }, {});
+
+    const combinedAnswerPayload = {
+      type: 'combined',
+      submittedByEmail,
+      startedAt: payload.startedAt || null,
+      submittedAt,
+      answers: {
+        mcqAnswers: normalizedMcqAnswers,
+        latestLeetcodeSubmission: latestLeetcodeSubmission && typeof latestLeetcodeSubmission === 'object'
+          ? latestLeetcodeSubmission
+          : null
+      },
+      note: Object.keys(normalizedMcqAnswers).length === 0 && !latestLeetcodeSubmission
+        ? 'No answers were captured for this attempt'
+        : null
+    };
+
+    const singleRowToInsert = {
+      userId: authenticatedUserId,
+      testId,
+      questionId: null,
+      answer: JSON.stringify(combinedAnswerPayload),
+      isCorrect: null,
+      submittedAt
+    };
 
     const replaceQuery = authenticatedUserId
       ? 'DELETE FROM submissions WHERE test_id = ? AND user_id = ?'
@@ -536,34 +943,28 @@ app.post('/api/tests/:id/submit', (req, res) => {
         VALUES (?, ?, ?, ?, ?, ?)
       `;
 
-      let insertedCount = 0;
-      let finished = false;
-      rowsToInsert.forEach((row) => {
-        db.run(
-          insertQuery,
-          [row.userId, row.testId, row.questionId, row.answer, row.isCorrect, row.submittedAt],
-          (insertErr) => {
-            if (finished) {
-              return;
-            }
-
-            if (insertErr) {
-              finished = true;
-              return res.status(500).json({ error: 'Failed to store test submission' });
-            }
-
-            insertedCount += 1;
-            if (insertedCount === rowsToInsert.length) {
-              finished = true;
-              return res.status(200).json({
-                success: true,
-                message: 'Test submitted successfully',
-                storedRows: insertedCount
-              });
-            }
+      db.run(
+        insertQuery,
+        [
+          singleRowToInsert.userId,
+          singleRowToInsert.testId,
+          singleRowToInsert.questionId,
+          singleRowToInsert.answer,
+          singleRowToInsert.isCorrect,
+          singleRowToInsert.submittedAt
+        ],
+        (insertErr) => {
+          if (insertErr) {
+            return res.status(500).json({ error: 'Failed to store test submission' });
           }
-        );
-      });
+
+          return res.status(200).json({
+            success: true,
+            message: 'Test submitted successfully',
+            storedRows: 1
+          });
+        }
+      );
     });
   });
 });

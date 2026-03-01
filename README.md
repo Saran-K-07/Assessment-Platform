@@ -119,7 +119,7 @@ The server will run on `http://localhost:3000`.
 - Tracks solved problems locally
 
 ### Backend Server
-- Stores end-of-test submissions in SQLite (`data.db`)
+- Stores each end-of-test submission as a single combined row (MCQ + LeetCode) in SQLite (`data.db`)
 - Provides test management and submission APIs
 - Replaces previous submission rows when the same user re-submits a test
 

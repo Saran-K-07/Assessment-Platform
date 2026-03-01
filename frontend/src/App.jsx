@@ -14,7 +14,11 @@ const createLeetcodeQuestion = () => ({ url: '', maxMarks: '' })
 const createTestConfiguration = () => ({
   restrictTabSwitching: false,
   preventCopyPaste: false,
-  requireFullScreen: false
+  requireFullScreen: false,
+  closeNonTestTabs: true,
+  trackApplicationSwitch: true,
+  appSwitchWarningLimit: 3,
+  appSwitchAutoSubmitCount: 4
 })
 
 const getTestIdFromPath = (path) => {
@@ -63,6 +67,13 @@ function App() {
   const [manageLoading, setManageLoading] = useState(false)
   const [manageError, setManageError] = useState('')
   const [manageSuccess, setManageSuccess] = useState('')
+  const [editingManagedTestId, setEditingManagedTestId] = useState(null)
+  const [submissionTestId, setSubmissionTestId] = useState(null)
+  const [submissionTestTitle, setSubmissionTestTitle] = useState('')
+  const [managedSubmissions, setManagedSubmissions] = useState([])
+  const [submissionsLoading, setSubmissionsLoading] = useState(false)
+  const [submissionsError, setSubmissionsError] = useState('')
+  const [selectedSubmissionId, setSelectedSubmissionId] = useState(null)
 
   useEffect(() => {
     const storedUser = localStorage.getItem('authUser')
@@ -266,6 +277,148 @@ function App() {
     }
   }
 
+  const openEditManagedTest = async (testId) => {
+    const token = localStorage.getItem('authToken')
+    if (!token) {
+      setManageError('Please login again')
+      return
+    }
+
+    setManageError('')
+    setManageSuccess('')
+
+    try {
+      const response = await fetch(`/api/tests/${testId}`, {
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        setManageError(data.error || 'Unable to load test details for editing')
+        return
+      }
+
+      const test = data.test || {}
+      const scoring = test.scoringConfig?.mcqGeneral || {}
+
+      setEditingManagedTestId(test.id)
+      setTestTitle(test.title || '')
+      setTestCode(test.testCode || '')
+      setTestDuration(String(test.duration || ''))
+
+      const existingMcqQuestions = Array.isArray(test.mcqQuestions) ? test.mcqQuestions : []
+      const existingLeetcodeQuestions = Array.isArray(test.leetcodeQuestions) ? test.leetcodeQuestions : []
+
+      setMcqEnabled(existingMcqQuestions.length > 0)
+      setLeetcodeEnabled(existingLeetcodeQuestions.length > 0)
+      setMcqGeneralRightMarks(String(scoring.rightMarks ?? 1))
+      setMcqGeneralNegativeMarks(String(scoring.negativeMarks ?? 0))
+      setTestConfiguration({
+        ...createTestConfiguration(),
+        ...(test.configuration || {})
+      })
+
+      setMcqQuestions(
+        existingMcqQuestions.length > 0
+          ? existingMcqQuestions.map((question) => ({
+              question: question.question || '',
+              options: Array.isArray(question.options) && question.options.length > 0
+                ? question.options.map((option) => ({
+                    text: option.text || '',
+                    isCorrect: Boolean(option.isCorrect),
+                    partialMarks: option.partialMarks === null || option.partialMarks === undefined
+                      ? ''
+                      : String(option.partialMarks)
+                  }))
+                : [createOption(), createOption(), createOption(), createOption()],
+              useGeneralScoring: Boolean(question.useGeneralScoring),
+              rightMarks: String(question.rightMarks ?? 1),
+              negativeMarks: String(question.negativeMarks ?? 0)
+            }))
+          : [createMcqQuestion()]
+      )
+
+      setLeetcodeQuestions(
+        existingLeetcodeQuestions.length > 0
+          ? existingLeetcodeQuestions.map((question) => ({
+              url: question.url || '',
+              maxMarks: String(question.maxMarks ?? '')
+            }))
+          : [createLeetcodeQuestion()]
+      )
+
+      navigateTo('/test/add')
+    } catch {
+      setManageError('Unable to connect to server')
+    }
+  }
+
+  const loadTestSubmissions = async (test) => {
+    const token = localStorage.getItem('authToken')
+    if (!token) {
+      setManageError('Please login again')
+      return
+    }
+
+    if (submissionTestId === test.id) {
+      setSubmissionTestId(null)
+      setSubmissionTestTitle('')
+      setManagedSubmissions([])
+      setSubmissionsError('')
+      setSelectedSubmissionId(null)
+      return
+    }
+
+    setSubmissionsLoading(true)
+    setSubmissionsError('')
+    setSubmissionTestId(test.id)
+    setSubmissionTestTitle(test.title)
+    setSelectedSubmissionId(null)
+
+    try {
+      const response = await fetch(`/api/tests/${test.id}/submissions`, {
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        setSubmissionsError(data.error || 'Unable to load submissions')
+        setManagedSubmissions([])
+        return
+      }
+
+      const submissions = data.submissions || []
+      setManagedSubmissions(submissions)
+      setSelectedSubmissionId(submissions[0]?.id || null)
+    } catch {
+      setSubmissionsError('Unable to connect to server')
+      setManagedSubmissions([])
+    } finally {
+      setSubmissionsLoading(false)
+    }
+  }
+
+  const formatDateValue = (value) => {
+    if (!value) {
+      return 'N/A'
+    }
+
+    const date = new Date(value)
+    if (Number.isNaN(date.getTime())) {
+      return value
+    }
+
+    return date.toLocaleString()
+  }
+
+  const selectedSubmission = managedSubmissions.find((submission) => submission.id === selectedSubmissionId) || null
+
   const renderManageTestPage = () => (
     <section className="manage-tests-wrapper">
       <div className="manage-tests-header">
@@ -298,6 +451,18 @@ function App() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => openEditManagedTest(test.id)}
+                >
+                  Edit Test
+                </button>
+                <button
+                  type="button"
+                  onClick={() => loadTestSubmissions(test)}
+                >
+                  {submissionTestId === test.id ? 'Hide Submissions' : 'View Submissions'}
+                </button>
+                <button
+                  type="button"
                   className="danger-button"
                   onClick={() => deleteManagedTest(test.id)}
                 >
@@ -307,6 +472,106 @@ function App() {
             </article>
           ))}
         </div>
+      ) : null}
+
+      {submissionTestId ? (
+        <section className="submission-viewer">
+          <h3>Submissions: {submissionTestTitle}</h3>
+          {submissionsLoading ? <p>Loading submissions...</p> : null}
+          {submissionsError ? <p className="error">{submissionsError}</p> : null}
+
+          {!submissionsLoading && !submissionsError && managedSubmissions.length === 0 ? (
+            <p>No submissions found for this test.</p>
+          ) : null}
+
+          {!submissionsLoading && !submissionsError && managedSubmissions.length > 0 ? (
+            <div className="submission-layout">
+              <div className="submission-list">
+                {managedSubmissions.map((submission, index) => (
+                  <button
+                    key={submission.id}
+                    type="button"
+                    className={`submission-list-item ${selectedSubmissionId === submission.id ? 'active-submission' : ''}`}
+                    onClick={() => setSelectedSubmissionId(submission.id)}
+                  >
+                    <strong>Attempt {managedSubmissions.length - index}</strong>
+                    <span>{submission.submittedByEmail || 'Unknown user'}</span>
+                    <span>{formatDateValue(submission.submittedAt)}</span>
+                    <span>
+                      Score: {submission.scoredResult?.totalScore ?? 0} / {submission.scoredResult?.maxScore ?? 0}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              {selectedSubmission ? (
+                <article className="submission-details-card">
+                  <h4>Submission Details</h4>
+                  <p>Submitted by: {selectedSubmission.submittedByEmail || 'Unknown user'}</p>
+                  <p>Started at: {formatDateValue(selectedSubmission.startedAt)}</p>
+                  <p>Submitted at: {formatDateValue(selectedSubmission.submittedAt)}</p>
+                  <p>
+                    Total Score: {selectedSubmission.scoredResult?.totalScore ?? 0} /
+                    {' '}{selectedSubmission.scoredResult?.maxScore ?? 0}
+                  </p>
+
+                  <section className="submission-section">
+                    <h5>MCQ Result</h5>
+                    <p>
+                      MCQ Score: {selectedSubmission.scoredResult?.mcq?.totalScore ?? 0} /
+                      {' '}{selectedSubmission.scoredResult?.mcq?.maxScore ?? 0}
+                    </p>
+
+                    {(selectedSubmission.scoredResult?.mcq?.questionBreakdown || []).map((item) => (
+                      <div key={`mcq-breakdown-${item.questionIndex}`} className="submission-question-row">
+                        <p><strong>Q{item.questionIndex + 1}.</strong> {item.question}</p>
+                        <p>Status: {item.status}</p>
+                        <p>
+                          Score: {item.scoreAwarded} / {item.maxScore}
+                        </p>
+                        <p>
+                          Selected: {item.selectedOptions?.length
+                            ? item.selectedOptions.map((option) => option.text).join(', ')
+                            : 'No option selected'}
+                        </p>
+                        <p>
+                          Correct: {item.correctOptions?.length
+                            ? item.correctOptions.map((option) => option.text).join(', ')
+                            : 'No correct option configured'}
+                        </p>
+                      </div>
+                    ))}
+                  </section>
+
+                  <section className="submission-section">
+                    <h5>Leetcode Result</h5>
+                    {selectedSubmission.scoredResult?.leetcode?.latestSubmission ? (
+                      <>
+                        <p>Problem: {selectedSubmission.scoredResult.leetcode.latestSubmission.problemName || 'N/A'}</p>
+                        <p>Status: {selectedSubmission.scoredResult.leetcode.latestSubmission.status || 'N/A'}</p>
+                        <p>Language: {selectedSubmission.scoredResult.leetcode.latestSubmission.language || 'N/A'}</p>
+                        <p>Runtime: {selectedSubmission.scoredResult.leetcode.latestSubmission.runtime || 'N/A'}</p>
+                        <p>Memory: {selectedSubmission.scoredResult.leetcode.latestSubmission.memory || 'N/A'}</p>
+                        <p>
+                          Testcases: {selectedSubmission.scoredResult.leetcode.latestSubmission.testCases?.passed ?? 0}
+                          {' / '}
+                          {selectedSubmission.scoredResult.leetcode.latestSubmission.testCases?.total ?? 0}
+                        </p>
+                        <p>
+                          Score: {selectedSubmission.scoredResult.leetcode.latestSubmission.scoreAwarded ?? 0}
+                          {' / '}
+                          {selectedSubmission.scoredResult.leetcode.latestSubmission.maxScore ?? 0}
+                        </p>
+                      </>
+                    ) : (
+                      <p>No Leetcode submission captured.</p>
+                    )}
+                  </section>
+                </article>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
       ) : null}
     </section>
   )
@@ -389,6 +654,7 @@ function App() {
   }
 
   const resetAddTestForm = () => {
+    setEditingManagedTestId(null)
     setTestTitle('')
     setTestCode('')
     setTestDuration('')
@@ -414,11 +680,22 @@ function App() {
 
     setAddTestLoading(true)
 
+    const warningLimit = Math.max(1, Number(testConfiguration.appSwitchWarningLimit || 3))
+    const autoSubmitCount = Math.max(warningLimit + 1, Number(testConfiguration.appSwitchAutoSubmitCount || 4))
+
+    const sanitizedConfiguration = {
+      ...testConfiguration,
+      closeNonTestTabs: Boolean(testConfiguration.closeNonTestTabs),
+      trackApplicationSwitch: Boolean(testConfiguration.trackApplicationSwitch),
+      appSwitchWarningLimit: warningLimit,
+      appSwitchAutoSubmitCount: autoSubmitCount
+    }
+
     const payload = {
       title: testTitle,
       testCode,
       duration: Number(testDuration),
-      configuration: testConfiguration,
+      configuration: sanitizedConfiguration,
       mcq: {
         enabled: mcqEnabled,
         generalScoring: {
@@ -454,9 +731,14 @@ function App() {
       }
     }
 
+    const requestUrl = editingManagedTestId
+      ? `/api/tests/${editingManagedTestId}`
+      : '/api/tests'
+    const requestMethod = editingManagedTestId ? 'PUT' : 'POST'
+
     try {
-      const response = await fetch('/api/tests', {
-        method: 'POST',
+      const response = await fetch(requestUrl, {
+        method: requestMethod,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`
@@ -467,11 +749,21 @@ function App() {
       const data = await response.json()
 
       if (!response.ok) {
-        setAddTestError(data.error || 'Unable to create test')
+        setAddTestError(data.error || 'Unable to save test')
         return
       }
 
-      setAddTestSuccess(`Test created successfully (ID: ${data.testId})`)
+      setAddTestSuccess(
+        editingManagedTestId
+          ? `Test updated successfully (ID: ${data.testId})`
+          : `Test created successfully (ID: ${data.testId})`
+      )
+
+      if (editingManagedTestId) {
+        navigateTo('/test/manage')
+        loadManagedTests()
+      }
+
       resetAddTestForm()
     } catch (requestError) {
       setAddTestError('Unable to connect to server')
@@ -482,6 +774,21 @@ function App() {
 
   const renderAddTestPage = () => (
     <form onSubmit={handleAddTestSubmit} className="form section-form">
+      {editingManagedTestId ? (
+        <section className="subsection">
+          <h3>Editing Test ID: {editingManagedTestId}</h3>
+          <button
+            type="button"
+            onClick={() => {
+              resetAddTestForm()
+              navigateTo('/test/manage')
+            }}
+          >
+            Cancel Edit
+          </button>
+        </section>
+      ) : null}
+
       <label htmlFor="test-title">Test Title</label>
       <input
         id="test-title"
@@ -718,10 +1025,75 @@ function App() {
           />
           Require full screen mode
         </label>
+
+        {testConfiguration.restrictTabSwitching ? (
+          <>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={testConfiguration.closeNonTestTabs}
+                onChange={(event) =>
+                  updateTestConfiguration('closeNonTestTabs', event.target.checked)
+                }
+              />
+              Auto-close non-test tabs during test
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={testConfiguration.trackApplicationSwitch}
+                onChange={(event) =>
+                  updateTestConfiguration('trackApplicationSwitch', event.target.checked)
+                }
+              />
+              Track application switching (outside Chrome)
+            </label>
+
+            {testConfiguration.trackApplicationSwitch ? (
+              <>
+                <label htmlFor="app-switch-warning-limit">Application switch warning count</label>
+                <input
+                  id="app-switch-warning-limit"
+                  type="number"
+                  min="1"
+                  value={testConfiguration.appSwitchWarningLimit}
+                  onChange={(event) =>
+                    updateTestConfiguration(
+                      'appSwitchWarningLimit',
+                      Math.max(1, Number(event.target.value || 1))
+                    )
+                  }
+                />
+
+                <label htmlFor="app-switch-auto-submit-count">Auto-submit on violation count</label>
+                <input
+                  id="app-switch-auto-submit-count"
+                  type="number"
+                  min={String(Number(testConfiguration.appSwitchWarningLimit || 1) + 1)}
+                  value={testConfiguration.appSwitchAutoSubmitCount}
+                  onChange={(event) =>
+                    updateTestConfiguration(
+                      'appSwitchAutoSubmitCount',
+                      Math.max(
+                        Number(testConfiguration.appSwitchWarningLimit || 1) + 1,
+                        Number(event.target.value || 2)
+                      )
+                    )
+                  }
+                />
+
+                <p className="muted-text">
+                  Warning is shown until the warning count. On the auto-submit count, test is submitted automatically.
+                </p>
+              </>
+            ) : null}
+          </>
+        ) : null}
       </section>
 
       <button type="submit" disabled={addTestLoading}>
-        {addTestLoading ? 'Saving...' : 'Create Test'}
+        {addTestLoading ? 'Saving...' : editingManagedTestId ? 'Update Test' : 'Create Test'}
       </button>
 
       {addTestError ? <p className="error">{addTestError}</p> : null}

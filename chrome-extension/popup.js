@@ -159,6 +159,9 @@ document.addEventListener('DOMContentLoaded', () => {
               const navigationData = {
                 testId,
                 testUrl: extensionTestUrl,
+                testCode,
+                isTestSessionActive: true,
+                configuration: testDetailsData.test.configuration || {},
                 mcqQuestions: testDetailsData.test.mcqQuestions || [],
                 leetcodeQuestions: testDetailsData.test.leetcodeQuestions || [],
                 durationMinutes: Number(testDetailsData.test.duration || 0),
@@ -168,6 +171,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 mcqAnswers: {},
                 leetcodeSubmissionResponses: {},
                 phase: 'mcq',
+                appSwitchViolationCount: 0,
+                lastAppSwitchViolationAt: 0,
                 startedAt: new Date().toISOString()
               };
 
@@ -184,6 +189,28 @@ document.addEventListener('DOMContentLoaded', () => {
         chrome.tabs.create({ url: extensionTestUrl }, (tab) => {
           if (chrome.runtime.lastError) {
             console.error('Popup: Error creating tab:', chrome.runtime.lastError);
+            return;
+          }
+
+          if (tab && tab.id) {
+            chrome.storage.local.get(['testNavigationData'], (storageResult) => {
+              const navigationData = storageResult.testNavigationData;
+              if (!navigationData || navigationData.testId !== testId) {
+                return;
+              }
+
+              chrome.storage.local.set({
+                testNavigationData: {
+                  ...navigationData,
+                  activeTabId: tab.id,
+                  updatedAt: new Date().toISOString()
+                }
+              }, () => {
+                chrome.runtime.sendMessage({ type: 'enforceStrictTabLock' }, () => {
+                  // Ignore runtime errors when background context is unavailable.
+                });
+              });
+            });
           }
         });
         
@@ -200,7 +227,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Logout function
   function logout() {
-    chrome.storage.local.remove(['token', 'user'], () => {
+    chrome.storage.local.remove(['token', 'user', 'testNavigationData'], () => {
       showLogin();
       showStatus('Logged out successfully');
     });

@@ -219,6 +219,212 @@ function persistLeetcodeSubmissionResponse(submissionData) {
 
 let testNavigationTimerInterval = null;
 let isEndingTestSession = false;
+let isSecurityConfigApplied = false;
+let clipboardRestrictionAttached = false;
+let tabSwitchRestrictionAttached = false;
+let fullScreenRestrictionAttached = false;
+let fullScreenGestureHandlersAttached = false;
+
+const fullScreenOverlayId = 'test-fullscreen-required-overlay';
+
+const clipboardBlockHandler = (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+};
+
+const keyboardBlockHandler = (event) => {
+  const isModifierPressed = event.ctrlKey || event.metaKey;
+  if (!isModifierPressed) {
+    return;
+  }
+
+  const key = String(event.key || '').toLowerCase();
+  if (['c', 'v', 'x', 'a'].includes(key)) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+};
+
+const tabSwitchHandler = () => {
+  if (document.hidden || document.visibilityState === 'hidden') {
+    chrome.runtime.sendMessage({ type: 'enforceTabRestriction' }, () => {
+      // Ignore runtime errors for tabs where extension context may be unavailable.
+    });
+  }
+};
+
+const fullScreenChangeHandler = () => {
+  if (document.fullscreenElement) {
+    removeFullScreenOverlay();
+    return;
+  }
+
+  ensureFullScreenOverlay();
+};
+
+async function requestFullScreenFromUserGesture() {
+  if (document.fullscreenElement) {
+    removeFullScreenOverlay();
+    return;
+  }
+
+  try {
+    await document.documentElement.requestFullscreen();
+    removeFullScreenOverlay();
+  } catch {
+    ensureFullScreenOverlay();
+  }
+}
+
+function ensureFullScreenOverlay() {
+  if (document.getElementById(fullScreenOverlayId)) {
+    return;
+  }
+
+  const overlay = document.createElement('div');
+  overlay.id = fullScreenOverlayId;
+  overlay.style.position = 'fixed';
+  overlay.style.top = '0';
+  overlay.style.left = '0';
+  overlay.style.width = '100%';
+  overlay.style.height = '100%';
+  overlay.style.background = 'rgba(0, 0, 0, 0.88)';
+  overlay.style.zIndex = '2147483647';
+  overlay.style.display = 'flex';
+  overlay.style.alignItems = 'center';
+  overlay.style.justifyContent = 'center';
+  overlay.style.flexDirection = 'column';
+  overlay.style.gap = '12px';
+  overlay.style.color = '#ffffff';
+  overlay.style.fontFamily = 'Arial, sans-serif';
+  overlay.style.padding = '24px';
+  overlay.style.textAlign = 'center';
+
+  const title = document.createElement('h2');
+  title.textContent = 'Full screen is required for this test';
+  title.style.margin = '0';
+
+  const description = document.createElement('p');
+  description.textContent = 'Click the button below to continue the test in full screen mode.';
+  description.style.margin = '0';
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Enter Full Screen';
+  button.style.padding = '10px 16px';
+  button.style.cursor = 'pointer';
+  button.addEventListener('click', async () => {
+    await requestFullScreenFromUserGesture();
+  });
+
+  overlay.appendChild(title);
+  overlay.appendChild(description);
+  overlay.appendChild(button);
+  document.body.appendChild(overlay);
+}
+
+function removeFullScreenOverlay() {
+  const overlay = document.getElementById(fullScreenOverlayId);
+  if (overlay) {
+    overlay.remove();
+  }
+}
+
+const fullScreenGestureHandler = (event) => {
+  if (document.fullscreenElement) {
+    return;
+  }
+
+  if (event.type === 'keydown') {
+    const allowedKeys = ['Enter', ' ', 'Spacebar'];
+    if (!allowedKeys.includes(event.key)) {
+      return;
+    }
+  }
+
+  event.preventDefault();
+  event.stopPropagation();
+  requestFullScreenFromUserGesture();
+};
+
+function attachFullScreenGestureHandlers() {
+  if (fullScreenGestureHandlersAttached) {
+    return;
+  }
+
+  document.addEventListener('pointerdown', fullScreenGestureHandler, true);
+  document.addEventListener('keydown', fullScreenGestureHandler, true);
+  fullScreenGestureHandlersAttached = true;
+}
+
+function detachFullScreenGestureHandlers() {
+  if (!fullScreenGestureHandlersAttached) {
+    return;
+  }
+
+  document.removeEventListener('pointerdown', fullScreenGestureHandler, true);
+  document.removeEventListener('keydown', fullScreenGestureHandler, true);
+  fullScreenGestureHandlersAttached = false;
+}
+
+function applyTestSecurityConfiguration(configuration) {
+  if (isSecurityConfigApplied) {
+    return;
+  }
+
+  const shouldRestrictTabSwitching = Boolean(configuration?.restrictTabSwitching);
+  const shouldPreventCopyPaste = Boolean(configuration?.preventCopyPaste);
+  const shouldRequireFullScreen = Boolean(configuration?.requireFullScreen);
+
+  if (shouldPreventCopyPaste && !clipboardRestrictionAttached) {
+    document.addEventListener('copy', clipboardBlockHandler, true);
+    document.addEventListener('cut', clipboardBlockHandler, true);
+    document.addEventListener('paste', clipboardBlockHandler, true);
+    document.addEventListener('contextmenu', clipboardBlockHandler, true);
+    document.addEventListener('keydown', keyboardBlockHandler, true);
+    clipboardRestrictionAttached = true;
+  }
+
+  if (shouldRestrictTabSwitching && !tabSwitchRestrictionAttached) {
+    document.addEventListener('visibilitychange', tabSwitchHandler);
+    tabSwitchRestrictionAttached = true;
+  }
+
+  if (shouldRequireFullScreen && !fullScreenRestrictionAttached) {
+    document.addEventListener('fullscreenchange', fullScreenChangeHandler);
+    ensureFullScreenOverlay();
+    attachFullScreenGestureHandlers();
+    fullScreenRestrictionAttached = true;
+  }
+
+  isSecurityConfigApplied = true;
+}
+
+function cleanupTestSecurityConfiguration() {
+  if (clipboardRestrictionAttached) {
+    document.removeEventListener('copy', clipboardBlockHandler, true);
+    document.removeEventListener('cut', clipboardBlockHandler, true);
+    document.removeEventListener('paste', clipboardBlockHandler, true);
+    document.removeEventListener('contextmenu', clipboardBlockHandler, true);
+    document.removeEventListener('keydown', keyboardBlockHandler, true);
+    clipboardRestrictionAttached = false;
+  }
+
+  if (tabSwitchRestrictionAttached) {
+    document.removeEventListener('visibilitychange', tabSwitchHandler);
+    tabSwitchRestrictionAttached = false;
+  }
+
+  if (fullScreenRestrictionAttached) {
+    document.removeEventListener('fullscreenchange', fullScreenChangeHandler);
+    fullScreenRestrictionAttached = false;
+  }
+
+  detachFullScreenGestureHandlers();
+
+  removeFullScreenOverlay();
+  isSecurityConfigApplied = false;
+}
 
 function clearTopNavigationOffset() {
   const body = document.body;
@@ -259,6 +465,8 @@ function endTestSession() {
     testNavigationTimerInterval = null;
   }
 
+  cleanupTestSecurityConfiguration();
+
   chrome.storage.local.remove(['testNavigationData']);
 
   const existingOverlay = document.getElementById('test-navigation-overlay');
@@ -297,6 +505,33 @@ function submitAndEndTestSession() {
       alert('Failed to submit test answers. Please try again.');
     });
 }
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || typeof message !== 'object') {
+    return;
+  }
+
+  if (message.type === 'applicationSwitchWarning') {
+    const violationCount = Number(message.violationCount || 0);
+    const warningLimit = Number(message.warningLimit || 3);
+    const autoSubmitAt = Number(message.autoSubmitAt || 4);
+    alert(
+      `Warning ${violationCount}/${warningLimit}: Do not switch to other applications during the test. ` +
+      `On violation ${autoSubmitAt}, your test will be submitted automatically.`
+    );
+    sendResponse?.({ success: true });
+    return;
+  }
+
+  if (message.type === 'applicationSwitchAutoSubmit') {
+    const violationCount = Number(message.violationCount || 4);
+    alert(
+      `Application switch violation ${violationCount}. Test is being submitted automatically.`
+    );
+    submitAndEndTestSession();
+    sendResponse?.({ success: true });
+  }
+});
 
 function createNavigationOverlay(navigationData) {
   const existingOverlay = document.getElementById('test-navigation-overlay');
@@ -466,7 +701,8 @@ function createNavigationOverlay(navigationData) {
 function initTestNavigationOverlay() {
   chrome.storage.local.get(['testNavigationData'], (result) => {
     const navigationData = result.testNavigationData;
-    if (!navigationData || !navigationData.testUrl) {
+    if (!navigationData || !navigationData.testUrl || navigationData.isTestSessionActive !== true) {
+      cleanupTestSecurityConfiguration();
       return;
     }
 
@@ -475,8 +711,11 @@ function initTestNavigationOverlay() {
     const onLeetcodeTarget = leetcodeUrls.some((url) => window.location.href.startsWith(url));
 
     if (!onTestPage && !onLeetcodeTarget) {
+      cleanupTestSecurityConfiguration();
       return;
     }
+
+    applyTestSecurityConfiguration(navigationData.configuration || {});
 
     if (onTestPage && navigationData.phase !== 'mcq') {
       setNavigationData({ phase: 'mcq', currentLeetcodeIndex: -1 });
@@ -1345,32 +1584,48 @@ function extractSubmissionData() {
   }
 }
 
-// Start monitoring when on a problem page or test page
-if (window.location.pathname.includes('/problems/') ||
-    window.location.href.includes('test.html') ||
-    window.location.search.includes('leetcodetracker=test')) {
-  // Auto-reset code feature: reset to default code
-  resetCode();
-
-  // Hide distracting elements
-  hideDistractingElements();
-
-  // Check if we're on a submissions detail page
-  if (window.location.pathname.includes('/submissions/')) {
-    const match = window.location.pathname.match(/\/submissions\/(\d+)\//);
-    if (match) {
-      const submissionId = match[1];
-      extractFromSubmissionsPage(submissionId, (data) => {
-        if (data) {
-          persistLeetcodeSubmissionResponse(data);
-          chrome.runtime.sendMessage({
-            type: 'submissionData',
-            data
-          });
-        }
-      });
+function initLeetcodeMonitoringForActiveTestSession() {
+  chrome.storage.local.get(['testNavigationData'], (result) => {
+    const navigationData = result.testNavigationData;
+    if (!navigationData || !navigationData.testId || navigationData.isTestSessionActive !== true) {
+      return;
     }
-  } else {
+
+    const leetcodeUrls = normalizeLeetcodeUrls(navigationData.leetcodeQuestions);
+    const onTrackedTestPage = Boolean(navigationData.testUrl) && window.location.href.startsWith(navigationData.testUrl);
+    const onTrackedLeetcodePage = leetcodeUrls.some((url) => window.location.href.startsWith(url));
+
+    if (!onTrackedTestPage && !onTrackedLeetcodePage) {
+      return;
+    }
+
+    if (!onTrackedLeetcodePage) {
+      return;
+    }
+
+    resetCode();
+    hideDistractingElements();
+
+    if (window.location.pathname.includes('/submissions/')) {
+      const match = window.location.pathname.match(/\/submissions\/(\d+)\//);
+      if (match) {
+        const submissionId = match[1];
+        extractFromSubmissionsPage(submissionId, (data) => {
+          if (data) {
+            persistLeetcodeSubmissionResponse(data);
+            chrome.runtime.sendMessage({
+              type: 'submissionData',
+              data
+            });
+          }
+        });
+      }
+
+      return;
+    }
+
     monitorSubmissions();
-  }
+  });
 }
+
+initLeetcodeMonitoringForActiveTestSession();

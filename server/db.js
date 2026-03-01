@@ -13,6 +13,7 @@ db.serialize(() => {
   // Drop old tables if they exist
   db.run(`DROP TABLE IF EXISTS leetcode_questions`, () => {});
   db.run(`DROP TABLE IF EXISTS aptitude_questions`, () => {});
+  db.run(`DROP TABLE IF EXISTS test_attempts`, () => {});
 
   // Users table
   db.run(`CREATE TABLE IF NOT EXISTS users (
@@ -49,18 +50,6 @@ db.serialize(() => {
     answer TEXT,
     is_correct BOOLEAN,
     submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users (id),
-    FOREIGN KEY (test_id) REFERENCES tests (id)
-  )`);
-
-  // Test attempts
-  db.run(`CREATE TABLE IF NOT EXISTS test_attempts (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER,
-    test_id INTEGER,
-    started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    completed_at DATETIME,
-    score INTEGER,
     FOREIGN KEY (user_id) REFERENCES users (id),
     FOREIGN KEY (test_id) REFERENCES tests (id)
   )`);

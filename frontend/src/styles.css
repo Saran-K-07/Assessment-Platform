@@ -222,3 +222,76 @@ body {
   gap: 8px;
   margin-top: 10px;
 }
+
+.submission-viewer {
+  margin-top: 16px;
+  border: 1px solid #e0e0e0;
+  border-radius: 6px;
+  padding: 12px;
+}
+
+.submission-viewer h3 {
+  margin: 0 0 10px;
+}
+
+.submission-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) 1fr;
+  gap: 12px;
+}
+
+.submission-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 520px;
+  overflow-y: auto;
+}
+
+.submission-list-item {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  gap: 4px;
+  border: 1px solid #e0e0e0;
+  border-radius: 4px;
+  background: #fff;
+  padding: 8px;
+  cursor: pointer;
+}
+
+.submission-list-item.active-submission {
+  border-color: #1565c0;
+  background: #e3f2fd;
+}
+
+.submission-details-card {
+  border: 1px solid #e0e0e0;
+  border-radius: 6px;
+  padding: 12px;
+}
+
+.submission-details-card h4 {
+  margin: 0 0 10px;
+}
+
+.submission-details-card p {
+  margin: 6px 0;
+}
+
+.submission-section {
+  border-top: 1px solid #e0e0e0;
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
+.submission-section h5 {
+  margin: 0 0 8px;
+}
+
+.submission-question-row {
+  border: 1px solid #ececec;
+  border-radius: 4px;
+  padding: 8px;
+  margin: 8px 0;
+}

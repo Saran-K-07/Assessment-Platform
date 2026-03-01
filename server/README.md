@@ -7,7 +7,7 @@ Node.js + Express backend for test management and end-of-test submission storage
 - JWT authentication (register/login/me)
 - Test creation and retrieval APIs
 - Test code resolver for extension flow
-- End-of-test submission endpoint that stores in `data.db`
+- End-of-test submission endpoint that stores one combined row per test submission in `data.db`
 - Replace-on-resubmit behavior for the same user and test
 - CORS enabled for extension/frontend requests
 
@@ -64,7 +64,7 @@ Delete a test (requires JWT and ownership).
 Resolve test code to test URL (requires JWT).
 
 ### POST /api/tests/:id/submit
-Store end-of-test answers into SQLite.
+Store end-of-test answers into SQLite as a single combined submission row (MCQ + LeetCode).
 
 Request shape:
 ```json

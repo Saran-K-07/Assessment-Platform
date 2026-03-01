@@ -9,6 +9,12 @@ A Chrome extension that tracks your LeetCode submissions, extracts data using Le
 - Stores latest coding submission in the local test session
 - Tracks solved problems locally
 - Popup-based test-code flow to start test sessions
+- Test-level security controls from Add Test configuration:
+   - Restrict tab switching
+   - Prevent copy and paste
+   - Require full screen mode
+   - Auto-close non-test tabs during test
+   - Application switch warnings and auto-submit threshold
 - **Blocks distracting advertisements** on LeetCode pages for a cleaner coding experience
 - **Hides discussion footer elements** (like/dislike buttons, comment counts, online users) to reduce distractions
 - **Hides "Solved" status indicators** to maintain focus on problem-solving
@@ -126,6 +132,18 @@ For local development backend:
 - `POST http://localhost:3000/api/test`
 - `GET  http://localhost:3000/api/tests/:id`
 - `POST http://localhost:3000/api/tests/:id/submit`
+
+## Test Configuration Behavior
+
+When a test is started using test code, the extension enforces the selected configuration for that test:
+
+- `restrictTabSwitching`: restricts navigation to allowed test URLs (MCQ and configured LeetCode URLs)
+- `closeNonTestTabs`: closes tabs that are not part of the active test allowlist
+- `preventCopyPaste`: blocks copy, cut, paste, context menu, and common keyboard shortcuts
+- `requireFullScreen`: requires the candidate to remain in fullscreen during the attempt
+- `trackApplicationSwitch`: tracks switching out of Chrome and counts violations
+- `appSwitchWarningLimit`: number of warnings shown before penalty trigger
+- `appSwitchAutoSubmitCount`: violation count at which test is auto-submitted
 
 ## Backend Server
 
