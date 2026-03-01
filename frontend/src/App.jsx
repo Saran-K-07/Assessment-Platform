@@ -26,6 +26,15 @@ const getTestIdFromPath = (path) => {
   return Number(match[1])
 }
 
+const hasExtensionAccessMarker = () => {
+  try {
+    const params = new URLSearchParams(window.location.search)
+    return params.get('source') === 'extension'
+  } catch {
+    return false
+  }
+}
+
 function App() {
   const [currentPath, setCurrentPath] = useState(window.location.pathname)
   const [email, setEmail] = useState('')
@@ -90,10 +99,19 @@ function App() {
 
   useEffect(() => {
     const publicTestId = getTestIdFromPath(currentPath)
+    const canAccessTest = hasExtensionAccessMarker()
 
     if (!publicTestId) {
       setPublicTest(null)
       setPublicTestError('')
+      setPublicTestLoading(false)
+      setPublicMcqAnswers({})
+      return
+    }
+
+    if (!canAccessTest) {
+      setPublicTest(null)
+      setPublicTestError('Please access this test through the extension only.')
       setPublicTestLoading(false)
       setPublicMcqAnswers({})
       return
@@ -748,23 +766,19 @@ function App() {
   }
 
   const publicTestId = getTestIdFromPath(currentPath)
+  const canAccessTest = hasExtensionAccessMarker()
 
   if (publicTestId) {
     return (
       <main className="page">
         <section className="card public-test-card">
+          {!canAccessTest ? (
+            <p className="error">Please access this test through the extension only.</p>
+          ) : null}
           {publicTestLoading ? <p>Loading test...</p> : null}
-          {!publicTestLoading && publicTestError ? <p className="error">{publicTestError}</p> : null}
-          {!publicTestLoading && !publicTestError && publicTest ? (
+          {canAccessTest && !publicTestLoading && publicTestError ? <p className="error">{publicTestError}</p> : null}
+          {canAccessTest && !publicTestLoading && !publicTestError && publicTest ? (
             <>
-              <h1>{publicTest.title}</h1>
-              <p>Test ID: {publicTest.id}</p>
-              <p>Test Code: {publicTest.testCode}</p>
-              <p>Duration: {publicTest.duration} minutes</p>
-              <p>Type: {publicTest.type}</p>
-              <p>MCQ Questions: {publicTest.mcqQuestions?.length || 0}</p>
-              <p>Leetcode Questions: {publicTest.leetcodeQuestions?.length || 0}</p>
-
               {(publicTest.mcqQuestions || []).length > 0 ? (
                 <section className="public-mcq-section">
                   <h2>MCQ Section</h2>

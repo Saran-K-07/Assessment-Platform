@@ -1,9 +1,5 @@
 // popup.js
-console.log('Popup: Script loaded');
-
 document.addEventListener('DOMContentLoaded', () => {
-  console.log('Popup: DOMContentLoaded fired');
-  
   const loginSection = document.getElementById('loginSection');
   const optionsSection = document.getElementById('optionsSection');
   const emailInput = document.getElementById('email');
@@ -16,21 +12,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const testCodeInput = document.getElementById('testCode');
   const submitTestCodeBtn = document.getElementById('submitTestCode');
   const testResult = document.getElementById('testResult');
-
-  console.log('Popup: Elements found:', {
-    loginSection: !!loginSection,
-    optionsSection: !!optionsSection,
-    emailInput: !!emailInput,
-    passwordInput: !!passwordInput,
-    loginBtn: !!loginBtn,
-    registerBtn: !!registerBtn,
-    logoutBtn: !!logoutBtn,
-    authStatus: !!authStatus,
-    userInfo: !!userInfo,
-    testCodeInput: !!testCodeInput,
-    submitTestCodeBtn: !!submitTestCodeBtn,
-    testResult: !!testResult
-  });
 
   // Check if user is logged in
   function checkAuth() {
@@ -76,6 +57,17 @@ document.addEventListener('DOMContentLoaded', () => {
         resolve(result.user || null);
       });
     });
+  }
+
+  function withExtensionAccessMarker(url) {
+    try {
+      const parsedUrl = new URL(url);
+      parsedUrl.searchParams.set('source', 'extension');
+      return parsedUrl.toString();
+    } catch {
+      const separator = url.includes('?') ? '&' : '?';
+      return `${url}${separator}source=extension`;
+    }
   }
 
   // Login function
@@ -133,20 +125,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Submit test code function
   async function submitTestCode(testCode) {
-    console.log('Popup: submitTestCode function called with:', testCode);
     try {
-      console.log('Popup: Getting token...');
       const token = await getToken();
       const currentUser = await getCurrentUser();
-      console.log('Popup: Token retrieved:', token ? 'present' : 'missing');
 
       if (!token) {
-        console.log('Popup: No token found, user not logged in');
         testResult.innerHTML = '<div style="color: red; margin-top: 8px;">Please login first</div>';
         return;
       }
 
-      console.log('Popup: Submitting test code:', testCode);
       const response = await fetch('http://localhost:3000/api/test', {
         method: 'POST',
         headers: {
@@ -156,11 +143,10 @@ document.addEventListener('DOMContentLoaded', () => {
         body: JSON.stringify({ testCode }),
       });
 
-      console.log('Popup: Response status:', response.status);
       const data = await response.json();
-      console.log('Popup: Test response:', data);
 
       if (response.ok) {
+        const extensionTestUrl = withExtensionAccessMarker(data.testUrl);
         const testIdMatch = data.testUrl && data.testUrl.match(/\/test\/(\d+)/);
         const testId = testIdMatch ? Number(testIdMatch[1]) : null;
 
@@ -172,13 +158,15 @@ document.addEventListener('DOMContentLoaded', () => {
             if (testDetailsResponse.ok && testDetailsData.test) {
               const navigationData = {
                 testId,
-                testUrl: data.testUrl,
+                testUrl: extensionTestUrl,
                 mcqQuestions: testDetailsData.test.mcqQuestions || [],
                 leetcodeQuestions: testDetailsData.test.leetcodeQuestions || [],
                 durationMinutes: Number(testDetailsData.test.duration || 0),
                 userEmail: currentUser?.email || '',
                 currentMcqIndex: 0,
                 currentLeetcodeIndex: -1,
+                mcqAnswers: {},
+                leetcodeSubmissionResponses: {},
                 phase: 'mcq',
                 startedAt: new Date().toISOString()
               };
@@ -193,18 +181,15 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         // Open the test URL in a new tab using Chrome API
-        console.log('Popup: Opening new tab with URL:', data.testUrl);
-        chrome.tabs.create({ url: data.testUrl }, (tab) => {
-          console.log('Popup: Tab created:', tab);
+        chrome.tabs.create({ url: extensionTestUrl }, (tab) => {
           if (chrome.runtime.lastError) {
             console.error('Popup: Error creating tab:', chrome.runtime.lastError);
           }
         });
         
         // Show success message
-        testResult.innerHTML = `<div style="color: green; margin-top: 8px;">Test opened successfully! <a href="${data.testUrl}" target="_blank">${data.testUrl}</a></div>`;
+        testResult.innerHTML = `<div style="color: green; margin-top: 8px;">Test opened successfully! <a href="${extensionTestUrl}" target="_blank">${extensionTestUrl}</a></div>`;
       } else {
-        console.log('Popup: Error response:', data.error);
         testResult.innerHTML = `<div style="color: red; margin-top: 8px;">Error: ${data.error || 'Failed to get test URL'}</div>`;
       }
     } catch (error) {
@@ -215,9 +200,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Logout function
   function logout() {
-    console.log('Popup: Logging out user');
     chrome.storage.local.remove(['token', 'user'], () => {
-      console.log('Popup: User data cleared');
       showLogin();
       showStatus('Logged out successfully');
     });
@@ -255,21 +238,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
   logoutBtn.addEventListener('click', logout);
 
-  console.log('Popup: Attaching submit test code event listener');
   submitTestCodeBtn.addEventListener('click', () => {
-    console.log('Popup: Submit test code button clicked');
     const testCode = testCodeInput.value.trim();
-    console.log('Popup: Test code value:', testCode);
     if (!testCode) {
-      console.log('Popup: No test code entered');
       testResult.innerHTML = '<div style="color: red; margin-top: 8px;">Please enter a test code</div>';
       return;
     }
-    console.log('Popup: Calling submitTestCode function');
     submitTestCode(testCode);
   });
 
-  console.log('Popup: Initializing auth check');
   // Initialize
   checkAuth();
 });

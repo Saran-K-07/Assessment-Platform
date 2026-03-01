@@ -6,10 +6,9 @@ A Chrome extension that tracks your LeetCode submissions, extracts data using Le
 
 - Automatically detects successful submissions on LeetCode problem pages
 - Extracts submission data using LeetCode's official GraphQL API: user code, runtime, memory usage, test cases passed, language
-- Sends data to a configurable server endpoint
-- **Shows desktop notifications** for sending status (success/failure)
+- Stores latest coding submission in the local test session
 - Tracks solved problems locally
-- Options page to configure server URL and view solved problems
+- Popup-based test-code flow to start test sessions
 - **Blocks distracting advertisements** on LeetCode pages for a cleaner coding experience
 - **Hides discussion footer elements** (like/dislike buttons, comment counts, online users) to reduce distractions
 - **Hides "Solved" status indicators** to maintain focus on problem-solving
@@ -60,11 +59,8 @@ A test HTML file is included to verify the extension is working:
 - ✅ MutationObserver starts (check for "MutationObserver started")
 - ✅ DOM changes detected (check for "DOM changed" messages)
 - ✅ Submission result found (check for "Submission result detected")
-- ✅ Data sent to background (check for "Sending data to background script")
-- ✅ Background receives message (check background console)
-- ✅ Fetch request made (check for "Sending data to server")
-- ✅ Server receives data (check server logs)
-- ✅ Notification shown (check desktop notifications)
+- ✅ Local session updated with latest submission data
+- ✅ End button submits answers to backend
 
 ## Troubleshooting
 
@@ -95,21 +91,25 @@ A test HTML file is included to verify the extension is working:
 
 ## Data Format
 
-The extension sends a JSON POST request with the following structure:
+At end-of-test, the extension sends a payload like:
 
 ```json
 {
-  "status": "accepted",
-  "runtime": "12 ms",
-  "memory": "13.2 MB",
-  "testCases": {
-    "passed": 12,
-    "total": 12
+   "answers": {
+      "mcqAnswers": {
+         "0": [1],
+         "1": [0, 2]
+      },
+      "latestLeetcodeSubmission": {
+         "problemName": "Two Sum",
+         "status": "accepted"
+      }
   },
-  "problemName": "Two Sum",
-  "code": "class Solution { ... }",
-  "language": "Python3",
-  "timestamp": "2023-10-01T12:00:00.000Z"
+   "submittedBy": {
+      "email": "user@example.com"
+   },
+   "startedAt": "2026-03-01T10:00:00.000Z",
+   "submittedAt": "2026-03-01T10:45:00.000Z"
 }
 ```
 
@@ -121,18 +121,13 @@ The extension sends a JSON POST request with the following structure:
 
 ## Chrome Extension Configuration
 
-In the Chrome extension options, set the server URL to your deployed server endpoint, for example:
-```
-https://your-server.com/api/submissions
-```
+For local development backend:
 
-For local development:
-```
-http://localhost:3000/api/submissions
-```
+- `POST http://localhost:3000/api/test`
+- `GET  http://localhost:3000/api/tests/:id`
+- `POST http://localhost:3000/api/tests/:id/submit`
 
 ## Backend Server
 
-A companion Node.js Express server is available in the `../server` directory to receive and store the submission data. See the server's README for setup instructions.
-
-The server provides additional endpoints to retrieve stored data and statistics.
+A companion Node.js Express server is available in `../server`.
+It stores end-of-test submissions in SQLite (`data.db`).

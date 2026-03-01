@@ -70,9 +70,9 @@ Default user:
 - POST /api/login - User login
 - POST /api/register - User registration
 - GET /api/profile - Get user profile (protected)
-- POST /api/submissions - Submit LeetCode data
-- GET /api/submissions - Get all submissions
-- GET /api/stats - Get statistics
+- POST /api/test - Resolve test code to test URL (protected)
+- POST /api/tests/:id/submit - Submit end-of-test answers to SQLite
+- GET /api/tests/:id - Get test details
 │   ├── background.js
 │   ├── content.js
 │   ├── options.html
@@ -102,35 +102,38 @@ The server will run on `http://localhost:3000`.
 1. Open Chrome and go to `chrome://extensions/`
 2. Enable "Developer mode"
 3. Click "Load unpacked" and select the `chrome-extension` folder
-4. The extension will use `http://localhost:3000/api/submissions` as the default server URL
+4. Use the extension popup to enter a test code and start a test session
 
 ### 3. Test the System
 
 1. Visit a LeetCode problem page
-2. Submit a solution
-3. Check the server logs and `/api/submissions` endpoint for received data
+2. Complete questions and click **End** in the overlay
+3. Verify submission rows in `server/data.db` (`submissions` table)
 
 ## Components
 
 ### Chrome Extension
 - Automatically detects successful LeetCode submissions
 - Extracts data using LeetCode's GraphQL API
-- Sends data to the configured server endpoint
+- Stores latest coding submission in local test session
 - Tracks solved problems locally
 
 ### Backend Server
-- Receives and stores submission data
-- Provides REST API for data retrieval
-- Includes statistics and filtering endpoints
-- Persists data to JSON file
+- Stores end-of-test submissions in SQLite (`data.db`)
+- Provides test management and submission APIs
+- Replaces previous submission rows when the same user re-submits a test
 
 ## API Endpoints
 
-- `POST /api/submissions` - Receive submission data
-- `GET /api/submissions` - Get all submissions
-- `GET /api/submissions/:problem` - Get submissions for specific problem
-- `GET /api/stats` - Get statistics
-- `GET /health` - Health check
+- `POST /api/auth/register` - Register
+- `POST /api/auth/login` - Login
+- `GET /api/auth/me` - Current user
+- `POST /api/tests` - Create test
+- `GET /api/tests` - List tests
+- `GET /api/tests/:id` - Test details
+- `POST /api/tests/:id/submit` - Submit test answers
+- `POST /api/test` - Resolve test code
+- `GET /test` - Serve test page
 
 ## Development
 

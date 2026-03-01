@@ -1,7 +1,6 @@
 const express = require('express');
 const cors = require('cors');
 const bodyParser = require('body-parser');
-const fs = require('fs');
 const path = require('path');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
@@ -10,7 +9,6 @@ const db = require('./db');
 const app = express();
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production';
-const SERVER_BASE_URL = process.env.SERVER_BASE_URL || `http://localhost:${PORT}`;
 const TEST_PAGE_BASE_URL = process.env.TEST_PAGE_BASE_URL || 'http://localhost:5173';
 
 // Middleware
@@ -426,132 +424,151 @@ app.get('/api/tests/:id', (req, res) => {
   );
 });
 
-// In-memory storage for users and submissions
-let users = [];
-let submissions = [];
+app.post('/api/tests/:id/submit', (req, res) => {
+  const testId = Number(req.params.id);
 
-// File paths for data storage
-const usersFile = path.join(__dirname, 'users.json');
-const submissionsFile = path.join(__dirname, 'submissions.json');
-
-// Load existing submissions from file
-function loadSubmissions() {
-  try {
-    if (fs.existsSync(submissionsFile)) {
-      const data = fs.readFileSync(submissionsFile, 'utf8');
-      submissions = JSON.parse(data);
-      console.log(`📁 Loaded ${submissions.length} existing submissions from file`);
-    }
-  } catch (error) {
-    console.error('❌ Error loading submissions:', error);
-    submissions = [];
+  if (Number.isNaN(testId) || testId <= 0) {
+    return res.status(400).json({ error: 'Invalid test id' });
   }
-}
 
-// Save submissions to file
-function saveSubmissions() {
-  try {
-    fs.writeFileSync(submissionsFile, JSON.stringify(submissions, null, 2));
-  } catch (error) {
-    console.error('❌ Error saving submissions:', error);
+  const payload = req.body || {};
+  const answersPayload = payload.answers || {};
+  const mcqAnswers = answersPayload.mcqAnswers || {};
+  const latestLeetcodeSubmission = answersPayload.latestLeetcodeSubmission || null;
+  const submittedByEmail = payload.submittedBy?.email || null;
+  const submittedAt = payload.submittedAt || new Date().toISOString();
+
+  let authenticatedUserId = null;
+  const authHeader = req.headers.authorization || '';
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+  if (bearerToken) {
+    try {
+      const decoded = jwt.verify(bearerToken, JWT_SECRET);
+      authenticatedUserId = decoded?.id || null;
+    } catch {
+      authenticatedUserId = null;
+    }
   }
-}
 
-// Load submissions on startup
-loadSubmissions();
-syncTestCodesTable();
-
-// POST endpoint to receive submission data
-app.post('/api/submissions', authenticateToken, (req, res) => {
-  try {
-    const submissionData = req.body;
-
-    // Log the incoming request
-    console.log(`[${new Date().toISOString()}] POST /api/submissions`);
-    console.log(`User: ${req.user.email} (ID: ${req.user.id})`);
-    console.log(`Problem: ${submissionData.problemName || 'Unknown'}`);
-    console.log(`Status: ${submissionData.status || 'Unknown'}`);
-    console.log(`Language: ${submissionData.language || 'Unknown'}`);
-    console.log(`Runtime: ${submissionData.runtime || 'N/A'}`);
-    console.log(`Memory: ${submissionData.memory || 'N/A'}`);
-    console.log(`Test Cases: ${submissionData.testCases ? `${submissionData.testCases.passed}/${submissionData.testCases.total}` : 'N/A'}`);
-    console.log('---');
-
-    // Validate required fields
-    if (!submissionData.problemName || !submissionData.code) {
-      console.log('❌ Validation failed: Missing required fields');
-      return res.status(400).json({ error: 'Missing required fields: problemName and code' });
+  db.get('SELECT id FROM tests WHERE id = ?', [testId], (testErr, testRow) => {
+    if (testErr) {
+      return res.status(500).json({ error: 'Database error while validating test' });
     }
 
-    // Add user ID from token
-    submissionData.userId = req.user.id;
-
-    // Add timestamp if not present
-    if (!submissionData.timestamp) {
-      submissionData.timestamp = new Date().toISOString();
+    if (!testRow) {
+      return res.status(404).json({ error: 'Test not found' });
     }
 
-    // Add server received timestamp
-    submissionData.receivedAt = new Date().toISOString();
+    const rowsToInsert = [];
 
-    // Store the submission
-    submissions.push(submissionData);
-
-    // Save to file
-    saveSubmissions();
-
-    console.log(`✅ Submission stored successfully. Total submissions: ${submissions.length}`);
-
-    res.status(200).json({
-      success: true,
-      message: 'Submission data received successfully',
-      id: submissions.length - 1
+    Object.entries(mcqAnswers).forEach(([questionIndex, selectedOptionIndexes]) => {
+      const parsedQuestionIndex = Number(questionIndex);
+      rowsToInsert.push({
+        userId: authenticatedUserId,
+        testId,
+        questionId: Number.isNaN(parsedQuestionIndex) ? null : parsedQuestionIndex + 1,
+        answer: JSON.stringify({
+          type: 'mcq',
+          submittedByEmail,
+          questionIndex: Number.isNaN(parsedQuestionIndex) ? null : parsedQuestionIndex,
+          selectedOptionIndexes: Array.isArray(selectedOptionIndexes) ? selectedOptionIndexes : []
+        }),
+        isCorrect: null,
+        submittedAt
+      });
     });
-  } catch (error) {
-    console.error('❌ Error processing submission:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
 
-// GET endpoint to retrieve all submissions
-app.get('/api/submissions', (req, res) => {
-  res.json({
-    total: submissions.length,
-    submissions: submissions
+    if (latestLeetcodeSubmission && typeof latestLeetcodeSubmission === 'object') {
+      rowsToInsert.push({
+        userId: authenticatedUserId,
+        testId,
+        questionId: null,
+        answer: JSON.stringify({
+          type: 'leetcode',
+          submittedByEmail,
+          submission: latestLeetcodeSubmission
+        }),
+        isCorrect: null,
+        submittedAt
+      });
+    }
+
+    if (rowsToInsert.length === 0) {
+      rowsToInsert.push({
+        userId: authenticatedUserId,
+        testId,
+        questionId: null,
+        answer: JSON.stringify({
+          type: 'session',
+          submittedByEmail,
+          note: 'No answers were captured for this attempt'
+        }),
+        isCorrect: null,
+        submittedAt
+      });
+    }
+
+    const replaceQuery = authenticatedUserId
+      ? 'DELETE FROM submissions WHERE test_id = ? AND user_id = ?'
+      : submittedByEmail
+        ? "DELETE FROM submissions WHERE test_id = ? AND answer LIKE ?"
+        : 'DELETE FROM submissions WHERE test_id = ? AND user_id IS NULL';
+    const replaceParams = authenticatedUserId
+      ? [testId, authenticatedUserId]
+      : submittedByEmail
+        ? [testId, `%\"submittedByEmail\":\"${submittedByEmail}\"%`]
+        : [testId];
+
+    db.run(replaceQuery, replaceParams, (deleteErr) => {
+      if (deleteErr) {
+        return res.status(500).json({ error: 'Failed to replace previous submission' });
+      }
+
+      const insertQuery = `
+        INSERT INTO submissions (
+          user_id,
+          test_id,
+          question_id,
+          answer,
+          is_correct,
+          submitted_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+      `;
+
+      let insertedCount = 0;
+      let finished = false;
+      rowsToInsert.forEach((row) => {
+        db.run(
+          insertQuery,
+          [row.userId, row.testId, row.questionId, row.answer, row.isCorrect, row.submittedAt],
+          (insertErr) => {
+            if (finished) {
+              return;
+            }
+
+            if (insertErr) {
+              finished = true;
+              return res.status(500).json({ error: 'Failed to store test submission' });
+            }
+
+            insertedCount += 1;
+            if (insertedCount === rowsToInsert.length) {
+              finished = true;
+              return res.status(200).json({
+                success: true,
+                message: 'Test submitted successfully',
+                storedRows: insertedCount
+              });
+            }
+          }
+        );
+      });
+    });
   });
 });
 
-// GET endpoint to retrieve submissions for a specific problem
-app.get('/api/submissions/:problemName', (req, res) => {
-  const problemName = req.params.problemName;
-  const problemSubmissions = submissions.filter(sub =>
-    sub.problemName.toLowerCase().includes(problemName.toLowerCase())
-  );
-
-  res.json({
-    problem: problemName,
-    total: problemSubmissions.length,
-    submissions: problemSubmissions
-  });
-});
-
-// GET endpoint to get statistics
-app.get('/api/stats', (req, res) => {
-  const stats = {
-    totalSubmissions: submissions.length,
-    uniqueProblems: [...new Set(submissions.map(s => s.problemName))].length,
-    languages: {},
-    difficulties: {} // If we had difficulty data
-  };
-
-  // Count languages
-  submissions.forEach(sub => {
-    const lang = sub.language || 'Unknown';
-    stats.languages[lang] = (stats.languages[lang] || 0) + 1;
-  });
-
-  res.json(stats);
-});
+syncTestCodesTable();
 
 // Test code endpoint
 app.post('/api/test', authenticateToken, (req, res) => {
@@ -561,12 +578,6 @@ app.post('/api/test', authenticateToken, (req, res) => {
     if (!testCode) {
       return res.status(400).json({ error: 'Test code is required' });
     }
-
-    // Log the test code request
-    console.log(`[${new Date().toISOString()}] POST /api/test`);
-    console.log(`User: ${req.user.email} (ID: ${req.user.id})`);
-    console.log(`Test Code: ${testCode}`);
-    console.log('---');
 
     // Query the database for the test URL
     db.get('SELECT test_url FROM test_codes WHERE test_code = ?', [testCode], (err, row) => {
@@ -599,24 +610,7 @@ app.get('/test', (req, res) => {
 
 // Start server
 const server = app.listen(PORT, () => {
-  console.log(`🚀 Submission Collection Server running on port ${PORT}`);
-  console.log(`📡 Server URL: http://localhost:${PORT}`);
-  console.log(`📋 API endpoints:`);
-  console.log(`  POST /api/auth/register - Register new user`);
-  console.log(`  POST /api/auth/login - Login user`);
-  console.log(`  GET  /api/auth/me - Get current user info`);
-  console.log(`  POST /api/tests - Create test (requires auth)`);
-  console.log(`  GET  /api/tests - Get created tests (requires auth)`);
-  console.log(`  DELETE /api/tests/:id - Delete a test (requires auth)`);
-  console.log(`  GET  /api/tests/:id - Get a test by id`);
-  console.log(`  POST /api/test - Submit test code (requires auth)`);
-  console.log(`  POST /api/submissions - Submit data (requires auth)`);
-  console.log(`  GET  /api/submissions - Get all submissions`);
-  console.log(`  GET  /api/submissions/:problemName - Get submissions for problem`);
-  console.log(`  GET  /api/stats - Get statistics`);
-  console.log(`  GET  /test - Test page`);
-  console.log(`📁 Data stored in: ${submissionsFile}`);
-  console.log('---');
+  return;
 });
 
 server.on('error', (err) => {

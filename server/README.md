@@ -1,15 +1,15 @@
-# LeetCode Submission Server
+# Assessment Backend Server
 
-A Node.js Express server that receives and stores LeetCode submission data from the Chrome extension.
+Node.js + Express backend for test management and end-of-test submission storage in SQLite.
 
 ## Features
 
-- Receives submission data via POST requests
-- Stores submissions in memory and persists to JSON file
-- Provides REST API endpoints to retrieve data
-- CORS enabled for Chrome extension requests
-- **Detailed logging** of all POST requests in the terminal
-- Basic statistics and filtering
+- JWT authentication (register/login/me)
+- Test creation and retrieval APIs
+- Test code resolver for extension flow
+- End-of-test submission endpoint that stores in `data.db`
+- Replace-on-resubmit behavior for the same user and test
+- CORS enabled for extension/frontend requests
 
 ## Installation
 
@@ -39,75 +39,56 @@ The server will run on `http://localhost:3000` by default.
 
 ## API Endpoints
 
-### POST /api/submissions
-Receives submission data from the Chrome extension.
+### POST /api/auth/register
+Register a new user.
 
-**Request Body:**
+### POST /api/auth/login
+Login and receive JWT.
+
+### GET /api/auth/me
+Get current user info (requires JWT).
+
+### POST /api/tests
+Create a test (requires JWT).
+
+### GET /api/tests
+List tests created by current user (requires JWT).
+
+### GET /api/tests/:id
+Get full test details.
+
+### DELETE /api/tests/:id
+Delete a test (requires JWT and ownership).
+
+### POST /api/test
+Resolve test code to test URL (requires JWT).
+
+### POST /api/tests/:id/submit
+Store end-of-test answers into SQLite.
+
+Request shape:
 ```json
 {
-  "status": "accepted",
-  "runtime": "12 ms",
-  "memory": "13.2 MB",
-  "testCases": {
-    "passed": 12,
-    "total": 12
+  "answers": {
+    "mcqAnswers": {
+      "0": [1],
+      "1": [2]
+    },
+    "latestLeetcodeSubmission": {
+      "problemName": "Two Sum",
+      "status": "accepted"
+    }
   },
-  "problemName": "Two Sum",
-  "code": "class Solution { ... }",
-  "language": "Python3",
-  "timestamp": "2023-10-01T12:00:00.000Z"
-}
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Submission data received successfully",
-  "id": 0
-}
-```
-
-### GET /api/submissions
-Retrieves all stored submissions.
-
-**Response:**
-```json
-{
-  "total": 1,
-  "submissions": [...]
-}
-```
-
-### GET /api/submissions/:problemName
-Retrieves submissions for a specific problem (case-insensitive partial match).
-
-**Response:**
-```json
-{
-  "problem": "Two Sum",
-  "total": 1,
-  "submissions": [...]
-}
-```
-
-### GET /api/stats
-Retrieves statistics about stored submissions.
-
-**Response:**
-```json
-{
-  "totalSubmissions": 1,
-  "uniqueProblems": 1,
-  "languages": {
-    "Python3": 1
+  "submittedBy": {
+    "email": "user@example.com"
   },
-  "difficulties": {}
+  "startedAt": "2026-03-01T10:00:00.000Z",
+  "submittedAt": "2026-03-01T10:45:00.000Z"
 }
 ```
 
-### GET /health
-Health check endpoint.
+### GET /test
+Serves test page.
 
 **Response:**
 ```json
@@ -119,40 +100,21 @@ Health check endpoint.
 
 ## Data Storage
 
-Submissions are stored in `submissions.json` in the server directory. The data persists between server restarts.
+Persistent data is stored in SQLite at `server/data.db`.
 
 ## Chrome Extension Configuration
 
-In the Chrome extension options, set the server URL to:
-```
-http://localhost:3000/api/submissions
-```
+Extension flow uses backend endpoints:
 
-## Logging
-
-The server provides detailed logging for all POST requests to the terminal:
-
-```
-[2026-02-22T17:45:09.363Z] POST /api/submissions
-Problem: Two Sum
-Status: accepted
-Language: Java
-Runtime: 12 ms
-Memory: 13.2 MB
-Test Cases: 12/12
----
-💾 Saved 1 submissions to submissions.json
-✅ Submission stored successfully. Total submissions: 1
-```
-
-This helps monitor incoming submissions and troubleshoot any issues.
+- `POST http://localhost:3000/api/test`
+- `GET  http://localhost:3000/api/tests/:id`
+- `POST http://localhost:3000/api/tests/:id/submit`
 
 ## Development
 
-The server includes CORS middleware to allow requests from the Chrome extension. In production, you may want to restrict the allowed origins.
+The server includes CORS middleware to allow requests from frontend and extension.
 
 For production deployment, consider:
-- Using a proper database (MongoDB, PostgreSQL)
 - Adding authentication
 - Implementing rate limiting
 - Setting up proper logging

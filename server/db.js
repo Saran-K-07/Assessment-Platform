@@ -5,8 +5,6 @@ const dbPath = path.join(__dirname, 'data.db');
 const db = new sqlite3.Database(dbPath, (err) => {
   if (err) {
     console.error('Error opening database:', err.message);
-  } else {
-    console.log('Connected to SQLite database.');
   }
 });
 
@@ -86,7 +84,6 @@ db.serialize(() => {
   db.run(`ALTER TABLE tests ADD COLUMN test_code TEXT`, () => {});
   db.run(`ALTER TABLE tests ADD COLUMN scoring_config TEXT`, () => {});
 
-  console.log('Database tables created or already exist.');
 });
 
 module.exports = db;
