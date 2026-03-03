@@ -8,14 +8,12 @@ const db = new sqlite3.Database(dbPath, (err) => {
   }
 });
 
-// Create tables
 db.serialize(() => {
-  // Drop old tables if they exist
-  db.run(`DROP TABLE IF EXISTS leetcode_questions`, () => {});
-  db.run(`DROP TABLE IF EXISTS aptitude_questions`, () => {});
-  db.run(`DROP TABLE IF EXISTS test_attempts`, () => {});
+  db.run('PRAGMA journal_mode = WAL');
+  db.run('PRAGMA synchronous = NORMAL');
+  db.run('PRAGMA foreign_keys = ON');
+  db.run('PRAGMA busy_timeout = 5000');
 
-  // Users table
   db.run(`CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     email TEXT UNIQUE NOT NULL,
@@ -26,22 +24,21 @@ db.serialize(() => {
     role TEXT DEFAULT 'user'
   )`);
 
-  // Tests table
   db.run(`CREATE TABLE IF NOT EXISTS tests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     description TEXT,
-    type TEXT, -- 'mcq', 'coding', or 'both'
-    questions TEXT, -- JSON array of question IDs
-    duration INTEGER, -- in minutes
+    type TEXT,
+    questions TEXT,
+    duration INTEGER,
+    attempt_count INTEGER DEFAULT 1,
     scheduled_time DATETIME,
-    extension_config TEXT, -- JSON string for extension configuration
+    extension_config TEXT,
     created_by INTEGER,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (created_by) REFERENCES users (id)
   )`);
 
-  // Submissions table
   db.run(`CREATE TABLE IF NOT EXISTS submissions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER,
@@ -54,7 +51,6 @@ db.serialize(() => {
     FOREIGN KEY (test_id) REFERENCES tests (id)
   )`);
 
-  // Test codes table for extension
   db.run(`CREATE TABLE IF NOT EXISTS test_codes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     test_code TEXT UNIQUE NOT NULL,
@@ -62,8 +58,6 @@ db.serialize(() => {
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`);
 
-  // Schema migrations: add columns that may be missing from older databases
-  // SQLite ALTER TABLE ADD COLUMN errors if the column already exists — we suppress those
   db.run(`ALTER TABLE tests ADD COLUMN scheduled_time DATETIME`, () => {});
   db.run(`ALTER TABLE tests ADD COLUMN extension_config TEXT`, () => {});
   db.run(`ALTER TABLE tests ADD COLUMN created_by INTEGER`, () => {});
@@ -72,6 +66,14 @@ db.serialize(() => {
   db.run(`ALTER TABLE tests ADD COLUMN leetcode_questions TEXT`, () => {});
   db.run(`ALTER TABLE tests ADD COLUMN test_code TEXT`, () => {});
   db.run(`ALTER TABLE tests ADD COLUMN scoring_config TEXT`, () => {});
+  db.run(`ALTER TABLE tests ADD COLUMN attempt_count INTEGER DEFAULT 1`, () => {});
+
+  db.run('CREATE INDEX IF NOT EXISTS idx_tests_created_by ON tests(created_by)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_tests_test_code ON tests(test_code)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_submissions_test_id ON submissions(test_id)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_submissions_test_user ON submissions(test_id, user_id)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_submissions_test_submitted_at ON submissions(test_id, submitted_at)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_test_codes_test_code ON test_codes(test_code)');
 
 });
 

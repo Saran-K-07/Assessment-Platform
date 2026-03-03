@@ -1,6 +1,5 @@
 const express = require('express');
 const cors = require('cors');
-const bodyParser = require('body-parser');
 const path = require('path');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
@@ -13,7 +12,7 @@ const TEST_PAGE_BASE_URL = process.env.TEST_PAGE_BASE_URL || 'http://localhost:5
 
 // Middleware
 app.use(cors()); // Allow cross-origin requests from extension
-app.use(bodyParser.json());
+app.use(express.json({ limit: '1mb' }));
 
 // Authentication middleware
 function authenticateToken(req, res, next) {
@@ -26,7 +25,15 @@ function authenticateToken(req, res, next) {
 
   jwt.verify(token, JWT_SECRET, (err, user) => {
     if (err) {
-      return res.status(403).json({ error: 'Invalid or expired token' });
+      if (err.name === 'TokenExpiredError') {
+        return res.status(401).json({
+          error: 'Token expired',
+          tokenExpired: true,
+          redirectTo: '/'
+        });
+      }
+
+      return res.status(401).json({ error: 'Invalid token' });
     }
     req.user = user;
     next();
@@ -540,15 +547,17 @@ function buildLeetcodeScoreBreakdown(leetcodeQuestions, latestLeetcodeSubmission
   const fallbackQuestion = questions[0] || null;
   const effectiveQuestion = matchingQuestion || fallbackQuestion;
   const maxScore = roundScore(toFiniteNumber(effectiveQuestion?.maxMarks, 0));
+  const configuredMaxTestcases = Math.max(0, Math.trunc(toFiniteNumber(effectiveQuestion?.maxTestcases, 0)));
 
   const passed = toFiniteNumber(latestSubmission?.testCases?.passed, 0);
-  const total = toFiniteNumber(latestSubmission?.testCases?.total, 0);
-  const acceptedByStatus = String(latestSubmission?.status || '').toLowerCase() === 'accepted';
-  const ratio = total > 0
-    ? Math.max(0, Math.min(1, passed / total))
-    : acceptedByStatus
-      ? 1
-      : 0;
+  const reportedTotal = toFiniteNumber(latestSubmission?.testCases?.total, 0);
+  const effectiveTotal = configuredMaxTestcases > 0
+    ? configuredMaxTestcases
+    : reportedTotal;
+
+  const ratio = effectiveTotal > 0
+    ? Math.max(0, Math.min(1, passed / effectiveTotal))
+    : 0;
 
   const awardedScore = roundScore(maxScore * ratio);
 
@@ -567,7 +576,7 @@ function buildLeetcodeScoreBreakdown(leetcodeQuestions, latestLeetcodeSubmission
           timestamp: latestSubmission.timestamp || null,
           testCases: {
             passed,
-            total
+            total: effectiveTotal
           },
           scoreAwarded: awardedScore,
           maxScore
@@ -604,6 +613,7 @@ app.post('/api/tests', authenticateToken, (req, res) => {
       title,
       testCode,
       duration,
+      attemptCount,
       configuration,
       mcq,
       leetcode
@@ -618,6 +628,11 @@ app.post('/api/tests', authenticateToken, (req, res) => {
     const parsedDuration = Number(duration);
     if (Number.isNaN(parsedDuration) || parsedDuration <= 0) {
       return res.status(400).json({ error: 'Test duration must be a positive number' });
+    }
+
+    const parsedAttemptCount = Number(attemptCount ?? 1);
+    if (!Number.isInteger(parsedAttemptCount) || parsedAttemptCount <= 0) {
+      return res.status(400).json({ error: 'Attempt count must be a positive integer' });
     }
 
     const mcqEnabled = Boolean(mcq?.enabled);
@@ -649,6 +664,7 @@ app.post('/api/tests', authenticateToken, (req, res) => {
           name,
           type,
           duration,
+          attempt_count,
           extension_config,
           created_by,
           mcq_questions,
@@ -656,13 +672,14 @@ app.post('/api/tests', authenticateToken, (req, res) => {
           test_code,
           scoring_config
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `;
 
       const values = [
         title,
         testType,
         parsedDuration,
+        parsedAttemptCount,
         JSON.stringify(configuration || {}),
         req.user.id,
         JSON.stringify(mcqQuestions),
@@ -719,6 +736,7 @@ app.put('/api/tests/:id', authenticateToken, (req, res) => {
     title,
     testCode,
     duration,
+    attemptCount,
     configuration,
     mcq,
     leetcode
@@ -733,6 +751,11 @@ app.put('/api/tests/:id', authenticateToken, (req, res) => {
   const parsedDuration = Number(duration);
   if (Number.isNaN(parsedDuration) || parsedDuration <= 0) {
     return res.status(400).json({ error: 'Test duration must be a positive number' });
+  }
+
+  const parsedAttemptCount = Number(attemptCount ?? 1);
+  if (!Number.isInteger(parsedAttemptCount) || parsedAttemptCount <= 0) {
+    return res.status(400).json({ error: 'Attempt count must be a positive integer' });
   }
 
   const mcqEnabled = Boolean(mcq?.enabled);
@@ -784,6 +807,7 @@ app.put('/api/tests/:id', authenticateToken, (req, res) => {
               name = ?,
               type = ?,
               duration = ?,
+              attempt_count = ?,
               extension_config = ?,
               mcq_questions = ?,
               leetcode_questions = ?,
@@ -796,6 +820,7 @@ app.put('/api/tests/:id', authenticateToken, (req, res) => {
             title,
             testType,
             parsedDuration,
+            parsedAttemptCount,
             JSON.stringify(configuration || {}),
             JSON.stringify(mcqQuestions),
             JSON.stringify(leetcodeQuestions),
@@ -866,6 +891,7 @@ app.get('/api/tests', authenticateToken, (req, res) => {
         name,
         type,
         duration,
+        attempt_count,
         test_code,
         created_at,
         created_by
@@ -884,6 +910,7 @@ app.get('/api/tests', authenticateToken, (req, res) => {
         title: row.name,
         type: row.type,
         duration: row.duration,
+        attemptCount: row.attempt_count || 1,
         testCode: row.test_code,
         createdAt: row.created_at,
         createdBy: row.created_by,
@@ -1028,6 +1055,7 @@ app.get('/api/tests/:id', (req, res) => {
         name,
         type,
         duration,
+        attempt_count,
         extension_config,
         mcq_questions,
         leetcode_questions,
@@ -1053,6 +1081,7 @@ app.get('/api/tests/:id', (req, res) => {
           title: row.name,
           type: row.type,
           duration: row.duration,
+          attemptCount: row.attempt_count || 1,
           testCode: row.test_code,
           createdAt: row.created_at,
           configuration: safeParseJson(row.extension_config, {}),
@@ -1091,7 +1120,7 @@ app.post('/api/tests/:id/submit', (req, res) => {
     }
   }
 
-  db.get('SELECT id FROM tests WHERE id = ?', [testId], (testErr, testRow) => {
+  db.get('SELECT id, attempt_count FROM tests WHERE id = ?', [testId], (testErr, testRow) => {
     if (testErr) {
       return res.status(500).json({ error: 'Database error while validating test' });
     }
@@ -1138,20 +1167,29 @@ app.post('/api/tests/:id/submit', (req, res) => {
       submittedAt
     };
 
-    const replaceQuery = authenticatedUserId
-      ? 'DELETE FROM submissions WHERE test_id = ? AND user_id = ?'
+    const allowedAttemptCount = Math.max(1, Number(testRow.attempt_count || 1));
+
+    const countQuery = authenticatedUserId
+      ? 'SELECT COUNT(*) AS total FROM submissions WHERE test_id = ? AND user_id = ?'
       : submittedByEmail
-        ? "DELETE FROM submissions WHERE test_id = ? AND answer LIKE ?"
-        : 'DELETE FROM submissions WHERE test_id = ? AND user_id IS NULL';
-    const replaceParams = authenticatedUserId
+        ? "SELECT COUNT(*) AS total FROM submissions WHERE test_id = ? AND answer LIKE ?"
+        : 'SELECT COUNT(*) AS total FROM submissions WHERE test_id = ? AND user_id IS NULL';
+    const countParams = authenticatedUserId
       ? [testId, authenticatedUserId]
       : submittedByEmail
         ? [testId, `%\"submittedByEmail\":\"${submittedByEmail}\"%`]
         : [testId];
 
-    db.run(replaceQuery, replaceParams, (deleteErr) => {
-      if (deleteErr) {
-        return res.status(500).json({ error: 'Failed to replace previous submission' });
+    db.get(countQuery, countParams, (countErr, countRow) => {
+      if (countErr) {
+        return res.status(500).json({ error: 'Failed to validate submission attempts' });
+      }
+
+      const usedAttempts = Number(countRow?.total || 0);
+      if (usedAttempts >= allowedAttemptCount) {
+        return res.status(400).json({
+          error: `Maximum attempt limit reached (${allowedAttemptCount})`
+        });
       }
 
       const insertQuery = `
@@ -1184,7 +1222,9 @@ app.post('/api/tests/:id/submit', (req, res) => {
           return res.status(200).json({
             success: true,
             message: 'Test submitted successfully',
-            storedRows: 1
+            storedRows: 1,
+            attemptsUsed: usedAttempts + 1,
+            attemptsAllowed: allowedAttemptCount
           });
         }
       );

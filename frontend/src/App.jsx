@@ -10,7 +10,7 @@ const createMcqQuestion = () => ({
   rightMarks: 1,
   negativeMarks: 0
 })
-const createLeetcodeQuestion = () => ({ url: '', maxMarks: '' })
+const createLeetcodeQuestion = () => ({ url: '', maxMarks: '', maxTestcases: '' })
 const allowedUserRoles = ['admin', 'teacher', 'student']
 const normalizeUserRole = (role) => (allowedUserRoles.includes(role) ? role : 'student')
 const createTestConfiguration = () => ({
@@ -54,6 +54,7 @@ function App() {
   const [testTitle, setTestTitle] = useState('')
   const [testCode, setTestCode] = useState('')
   const [testDuration, setTestDuration] = useState('')
+  const [testAttemptCount, setTestAttemptCount] = useState('1')
   const [mcqEnabled, setMcqEnabled] = useState(false)
   const [mcqQuestions, setMcqQuestions] = useState([createMcqQuestion()])
   const [mcqGeneralRightMarks, setMcqGeneralRightMarks] = useState('1')
@@ -103,7 +104,38 @@ function App() {
 
     if (storedUser && storedToken) {
       try {
-        setUser(JSON.parse(storedUser))
+        const parsedUser = JSON.parse(storedUser)
+        setUser(parsedUser)
+
+        fetch('/api/auth/me', {
+          headers: {
+            Authorization: `Bearer ${storedToken}`
+          }
+        })
+          .then((response) => response.json().then((data) => ({ response, data })))
+          .then(({ response, data }) => {
+            if (!response.ok) {
+              if ((response.status === 401 || response.status === 403) && data?.tokenExpired) {
+                localStorage.removeItem('authToken')
+                localStorage.removeItem('authUser')
+                setUser(null)
+                setError('Session expired. Please sign in again.')
+                if (window.location.pathname !== '/') {
+                  window.history.pushState({}, '', '/')
+                  setCurrentPath('/')
+                }
+              }
+              return
+            }
+
+            if (data?.user) {
+              localStorage.setItem('authUser', JSON.stringify(data.user))
+              setUser(data.user)
+            }
+          })
+          .catch(() => {
+            // Ignore bootstrap validation network failures and keep existing session state.
+          })
       } catch {
         localStorage.removeItem('authUser')
       }
@@ -243,6 +275,23 @@ function App() {
     setCurrentPath(path)
   }
 
+  const forceLoginFromExpiredToken = () => {
+    localStorage.removeItem('authToken')
+    localStorage.removeItem('authUser')
+    setUser(null)
+    setError('Session expired. Please sign in again.')
+    navigateTo('/')
+  }
+
+  const shouldRedirectToLoginFromTokenError = (response, data) => {
+    if ((response.status === 401 || response.status === 403) && data?.tokenExpired) {
+      forceLoginFromExpiredToken()
+      return true
+    }
+
+    return false
+  }
+
   const loadManagedTests = async () => {
     const token = localStorage.getItem('authToken')
     if (!token) {
@@ -261,6 +310,10 @@ function App() {
       })
 
       const data = await response.json()
+
+      if (shouldRedirectToLoginFromTokenError(response, data)) {
+        return
+      }
 
       if (!response.ok) {
         setManageError(data.error || 'Unable to load tests')
@@ -293,6 +346,10 @@ function App() {
       })
 
       const data = await response.json()
+
+      if (shouldRedirectToLoginFromTokenError(response, data)) {
+        return
+      }
 
       if (!response.ok) {
         setManageUsersError(data.error || 'Unable to load users')
@@ -327,6 +384,10 @@ function App() {
 
       const data = await response.json()
 
+      if (shouldRedirectToLoginFromTokenError(response, data)) {
+        return
+      }
+
       if (!response.ok) {
         setManageError(data.error || 'Unable to delete test')
         return
@@ -358,6 +419,10 @@ function App() {
 
       const data = await response.json()
 
+      if (shouldRedirectToLoginFromTokenError(response, data)) {
+        return
+      }
+
       if (!response.ok) {
         setManageError(data.error || 'Unable to load test details for editing')
         return
@@ -370,6 +435,7 @@ function App() {
       setTestTitle(test.title || '')
       setTestCode(test.testCode || '')
       setTestDuration(String(test.duration || ''))
+      setTestAttemptCount(String(test.attemptCount || 1))
 
       const existingMcqQuestions = Array.isArray(test.mcqQuestions) ? test.mcqQuestions : []
       const existingLeetcodeQuestions = Array.isArray(test.leetcodeQuestions) ? test.leetcodeQuestions : []
@@ -407,7 +473,8 @@ function App() {
         existingLeetcodeQuestions.length > 0
           ? existingLeetcodeQuestions.map((question) => ({
               url: question.url || '',
-              maxMarks: String(question.maxMarks ?? '')
+              maxMarks: String(question.maxMarks ?? ''),
+              maxTestcases: String(question.maxTestcases ?? '')
             }))
           : [createLeetcodeQuestion()]
       )
@@ -448,6 +515,10 @@ function App() {
       })
 
       const data = await response.json()
+
+      if (shouldRedirectToLoginFromTokenError(response, data)) {
+        return
+      }
 
       if (!response.ok) {
         setSubmissionsError(data.error || 'Unable to load submissions')
@@ -506,6 +577,7 @@ function App() {
               <p>Test ID: {test.id}</p>
               <p>Test Code: {test.testCode}</p>
               <p>Duration: {test.duration} minutes</p>
+              <p>Attempt Count: {test.attemptCount || 1}</p>
               <p>Type: {test.type}</p>
               <div className="manage-test-actions">
                 <button type="button" onClick={() => window.open(test.testUrl, '_blank')}>
@@ -679,6 +751,10 @@ function App() {
 
       const data = await response.json()
 
+      if (shouldRedirectToLoginFromTokenError(response, data)) {
+        return
+      }
+
       if (!response.ok) {
         setAddUserError(data.error || 'Unable to add user')
         return
@@ -751,6 +827,10 @@ function App() {
       })
 
       const data = await response.json()
+
+      if (shouldRedirectToLoginFromTokenError(response, data)) {
+        return
+      }
 
       if (!response.ok) {
         setManageUsersError(data.error || 'Unable to update user')
@@ -1012,6 +1092,7 @@ function App() {
     setTestTitle('')
     setTestCode('')
     setTestDuration('')
+    setTestAttemptCount('1')
     setMcqEnabled(false)
     setMcqQuestions([createMcqQuestion()])
     setMcqGeneralRightMarks('1')
@@ -1049,6 +1130,7 @@ function App() {
       title: testTitle,
       testCode,
       duration: Number(testDuration),
+      attemptCount: Number(testAttemptCount || 1),
       configuration: sanitizedConfiguration,
       mcq: {
         enabled: mcqEnabled,
@@ -1079,7 +1161,8 @@ function App() {
         questions: leetcodeEnabled
           ? leetcodeQuestions.map((question) => ({
               url: question.url,
-              maxMarks: Number(question.maxMarks || 0)
+              maxMarks: Number(question.maxMarks || 0),
+              maxTestcases: Number(question.maxTestcases || 0)
             }))
           : []
       }
@@ -1101,6 +1184,10 @@ function App() {
       })
 
       const data = await response.json()
+
+      if (shouldRedirectToLoginFromTokenError(response, data)) {
+        return
+      }
 
       if (!response.ok) {
         setAddTestError(data.error || 'Unable to save test')
@@ -1166,6 +1253,17 @@ function App() {
         min="1"
         value={testDuration}
         onChange={(event) => setTestDuration(event.target.value)}
+        required
+      />
+
+      <label htmlFor="test-attempt-count">Attempt Count</label>
+      <input
+        id="test-attempt-count"
+        type="number"
+        min="1"
+        step="1"
+        value={testAttemptCount}
+        onChange={(event) => setTestAttemptCount(event.target.value)}
         required
       />
 
@@ -1335,8 +1433,19 @@ function App() {
                   updateLeetcodeQuestionField(index, 'maxMarks', event.target.value)
                 }
               />
+
+              <label>Max Testcases</label>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                value={question.maxTestcases}
+                onChange={(event) =>
+                  updateLeetcodeQuestionField(index, 'maxTestcases', event.target.value)
+                }
+              />
               <p className="muted-text">
-                Score formula: (passed testcases / total testcases) * max marks
+                Score formula: (passed testcases / max testcases) * max marks
               </p>
             </div>
           ))}

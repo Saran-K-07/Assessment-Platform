@@ -3,6 +3,11 @@
 const APP_SWITCH_WARNING_LIMIT = 3;
 const APP_SWITCH_AUTO_SUBMIT_COUNT = 4;
 const APP_SWITCH_DEBOUNCE_MS = 1500;
+const STRICT_TAB_LOCK_DEBOUNCE_MS = 120;
+
+let strictTabLockDebounceTimer = null;
+let isHandlingInterruptedSession = false;
+const PENDING_INTERRUPTED_SUBMISSION_KEY = 'pendingInterruptedSubmission';
 
 function getRestrictionConfig(navigationData) {
   const configuration = navigationData?.configuration || {};
@@ -31,13 +36,159 @@ function getActiveTestSession() {
   });
 }
 
+function getAuthToken() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(['token'], (result) => {
+      resolve(result.token || '');
+    });
+  });
+}
+
+function getStorageValues(keys) {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(keys, (result) => {
+      resolve(result || {});
+    });
+  });
+}
+
+function setStorageValues(values) {
+  return new Promise((resolve) => {
+    chrome.storage.local.set(values, () => resolve());
+  });
+}
+
+function clearTestSessionState() {
+  return new Promise((resolve) => {
+    chrome.storage.local.remove(['testNavigationData'], () => {
+      resolve();
+    });
+  });
+}
+
+async function submitInterruptedTestSession(reason = 'interrupted') {
+  if (isHandlingInterruptedSession) {
+    return false;
+  }
+
+  isHandlingInterruptedSession = true;
+
+  try {
+    const storageValues = await getStorageValues(['testNavigationData', PENDING_INTERRUPTED_SUBMISSION_KEY]);
+    const navigationData = storageValues.testNavigationData || null;
+    const pendingSubmission = storageValues[PENDING_INTERRUPTED_SUBMISSION_KEY] || null;
+
+    const effectiveSession =
+      pendingSubmission && pendingSubmission.testId
+        ? pendingSubmission
+        : navigationData;
+
+    if (!effectiveSession || !effectiveSession.testId) {
+      return false;
+    }
+
+    const token = await getAuthToken();
+    const headers = {
+      'Content-Type': 'application/json'
+    };
+
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const submissionPayload = {
+      answers: {
+        mcqAnswers: effectiveSession.mcqAnswers || {},
+        latestLeetcodeSubmission: effectiveSession.latestLeetcodeSubmissionResponse || null
+      },
+      submittedBy: {
+        email: effectiveSession.userEmail || null
+      },
+      startedAt: effectiveSession.startedAt || null,
+      submittedAt: new Date().toISOString(),
+      metadata: {
+        autoSubmitted: true,
+        reason
+      }
+    };
+
+    await setStorageValues({
+      [PENDING_INTERRUPTED_SUBMISSION_KEY]: {
+        ...effectiveSession,
+        ...submissionPayload,
+        updatedAt: new Date().toISOString()
+      }
+    });
+
+    let shouldClearPendingSubmission = false;
+
+    try {
+      const response = await fetch(`http://localhost:3000/api/tests/${effectiveSession.testId}/submit`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(submissionPayload)
+      });
+
+      let responseData = null;
+      try {
+        responseData = await response.json();
+      } catch {
+        responseData = null;
+      }
+
+      if (response.ok && responseData?.success) {
+        shouldClearPendingSubmission = true;
+      } else {
+        const backendErrorMessage = String(responseData?.error || '').trim();
+        const hasReachedAttemptLimit =
+          response.status === 400 && /maximum\s+attempt\s+limit\s+reached/i.test(backendErrorMessage);
+
+        if (hasReachedAttemptLimit) {
+          shouldClearPendingSubmission = true;
+        }
+      }
+    } catch (error) {
+      console.error('LeetCode Tracker: Failed to auto-submit interrupted test session:', error);
+    }
+
+    if (shouldClearPendingSubmission) {
+      await clearTestSessionState();
+      await new Promise((resolve) => {
+        chrome.storage.local.remove([PENDING_INTERRUPTED_SUBMISSION_KEY], () => resolve());
+      });
+      return true;
+    }
+
+    if (navigationData && navigationData.isTestSessionActive === true) {
+      await setStorageValues({
+        testNavigationData: {
+          ...navigationData,
+          isTestSessionActive: false,
+          interruptedAt: new Date().toISOString(),
+          interruptionReason: reason
+        }
+      });
+    }
+
+    return false;
+  } finally {
+    isHandlingInterruptedSession = false;
+  }
+}
+
 function buildAllowedUrlPrefixes(navigationData) {
+  const leetcodeAuthPrefixes = [
+    'https://leetcode.com/accounts/login',
+    'https://leetcode.com/accounts/signup',
+    'https://leetcode.com/accounts/password/reset'
+  ];
+
   const leetcodePrefixes = (navigationData?.leetcodeQuestions || [])
     .map((question) => (question?.url || '').trim())
     .filter(Boolean);
 
   const testPrefix = navigationData?.testUrl ? [navigationData.testUrl] : [];
-  return [...testPrefix, ...leetcodePrefixes];
+  return [...testPrefix, ...leetcodePrefixes, ...leetcodeAuthPrefixes];
 }
 
 function isAllowedTabUrl(url, navigationData) {
@@ -146,6 +297,17 @@ async function enforceStrictTabLock() {
       }
     });
   }
+}
+
+function scheduleStrictTabLock() {
+  if (strictTabLockDebounceTimer) {
+    clearTimeout(strictTabLockDebounceTimer);
+  }
+
+  strictTabLockDebounceTimer = setTimeout(() => {
+    strictTabLockDebounceTimer = null;
+    enforceStrictTabLock();
+  }, STRICT_TAB_LOCK_DEBOUNCE_MS);
 }
 
 async function sendMessageToSessionTab(navigationData, message) {
@@ -291,7 +453,7 @@ async function enforceTabRestriction(activeTabId, windowId) {
 }
 
 chrome.tabs.onActivated.addListener((activeInfo) => {
-  enforceStrictTabLock();
+  scheduleStrictTabLock();
   enforceTabRestriction(activeInfo.tabId, activeInfo.windowId);
 });
 
@@ -301,15 +463,34 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
     return;
   }
 
-  enforceStrictTabLock();
+  scheduleStrictTabLock();
 });
 
 chrome.tabs.onCreated.addListener(() => {
-  enforceStrictTabLock();
+  scheduleStrictTabLock();
 });
 
 chrome.tabs.onRemoved.addListener(() => {
-  enforceStrictTabLock();
+  chrome.windows.getAll({}, async (windows) => {
+    if ((windows || []).length === 0) {
+      await submitInterruptedTestSession('all_windows_closed');
+      return;
+    }
+
+    scheduleStrictTabLock();
+  });
+});
+
+chrome.windows.onRemoved.addListener(() => {
+  chrome.windows.getAll({}, async (windows) => {
+    if ((windows || []).length === 0) {
+      await submitInterruptedTestSession('all_windows_closed');
+    }
+  });
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  submitInterruptedTestSession('browser_restarted');
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -317,7 +498,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     return;
   }
 
-  enforceStrictTabLock();
+  scheduleStrictTabLock();
 
   if (!tab || !tab.active) {
     return;
@@ -347,14 +528,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'enforceTabRestriction' && sender.tab?.id) {
-    enforceStrictTabLock();
+    scheduleStrictTabLock();
     enforceTabRestriction(sender.tab.id, sender.tab.windowId);
     sendResponse({ success: true });
     return false;
   }
 
   if (message.type === 'enforceStrictTabLock') {
-    enforceStrictTabLock();
+    scheduleStrictTabLock();
     sendResponse({ success: true });
     return false;
   }

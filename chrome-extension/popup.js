@@ -5,7 +5,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const emailInput = document.getElementById('email');
   const passwordInput = document.getElementById('password');
   const loginBtn = document.getElementById('loginBtn');
-  const registerBtn = document.getElementById('registerBtn');
   const logoutBtn = document.getElementById('logoutBtn');
   const authStatus = document.getElementById('authStatus');
   const userInfo = document.getElementById('userInfo');
@@ -17,7 +16,28 @@ document.addEventListener('DOMContentLoaded', () => {
   function checkAuth() {
     chrome.storage.local.get(['token', 'user'], (result) => {
       if (result.token && result.user) {
-        showOptions(result.user);
+        fetch('http://localhost:3000/api/auth/me', {
+          headers: {
+            Authorization: `Bearer ${result.token}`
+          }
+        })
+          .then((response) => response.json().then((data) => ({ response, data })))
+          .then(({ response, data }) => {
+            if (!response.ok) {
+              if ((response.status === 401 || response.status === 403) && data?.tokenExpired) {
+                forceLoginFromExpiredToken('Session expired. Please login again.')
+                return
+              }
+
+              showLogin()
+              return
+            }
+
+            showOptions(result.user)
+          })
+          .catch(() => {
+            showOptions(result.user)
+          })
       } else {
         showLogin();
       }
@@ -43,18 +63,21 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 3000);
   }
 
-  function getToken() {
-    return new Promise((resolve) => {
-      chrome.storage.local.get(['token'], (result) => {
-        resolve(result.token || '');
-      });
-    });
+  function forceLoginFromExpiredToken(message = 'Session expired. Please login again.') {
+    chrome.storage.local.remove(['token', 'user', 'testNavigationData'], () => {
+      showLogin()
+      testResult.innerHTML = ''
+      showStatus(message, true)
+    })
   }
 
-  function getCurrentUser() {
+  function getAuthContext() {
     return new Promise((resolve) => {
-      chrome.storage.local.get(['user'], (result) => {
-        resolve(result.user || null);
+      chrome.storage.local.get(['token', 'user'], (result) => {
+        resolve({
+          token: result.token || '',
+          user: result.user || null
+        });
       });
     });
   }
@@ -83,6 +106,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const data = await response.json();
 
+      if (!response.ok && (response.status === 401 || response.status === 403) && data?.tokenExpired) {
+        forceLoginFromExpiredToken('Session expired. Please login again.')
+        return
+      }
+
       if (response.ok) {
         // Store token and user info
         chrome.storage.local.set({
@@ -100,34 +128,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // Register function
-  async function register(email, password) {
-    try {
-      const response = await fetch('http://localhost:3000/api/auth/register', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ email, password }),
-      });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        showStatus('Registration successful! Please login.');
-      } else {
-        showStatus(data.error || 'Registration failed', true);
-      }
-    } catch (error) {
-      showStatus('Network error', true);
-    }
-  }
-
   // Submit test code function
   async function submitTestCode(testCode) {
     try {
-      const token = await getToken();
-      const currentUser = await getCurrentUser();
+      const { token, user: currentUser } = await getAuthContext();
 
       if (!token) {
         testResult.innerHTML = '<div style="color: red; margin-top: 8px;">Please login first</div>';
@@ -244,23 +248,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     login(email, password);
-  });
-
-  registerBtn.addEventListener('click', () => {
-    const email = emailInput.value.trim();
-    const password = passwordInput.value;
-    
-    if (!email || !password) {
-      showStatus('Please enter email and password', true);
-      return;
-    }
-
-    if (password.length < 6) {
-      showStatus('Password must be at least 6 characters', true);
-      return;
-    }
-
-    register(email, password);
   });
 
   logoutBtn.addEventListener('click', logout);

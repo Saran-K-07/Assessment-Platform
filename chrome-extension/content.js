@@ -1,27 +1,5 @@
 // content.js - Content script for extracting LeetCode submission data
 
-function parseLeetcodeTitleFromUrl(url) {
-  if (!url) {
-    return 'LeetCode Question';
-  }
-
-  try {
-    const parsedUrl = new URL(url);
-    const match = parsedUrl.pathname.match(/\/problems\/([^\/]+)/);
-    if (!match) {
-      return url;
-    }
-
-    return match[1]
-      .split('-')
-      .filter(Boolean)
-      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-      .join(' ');
-  } catch {
-    return url;
-  }
-}
-
 function normalizeLeetcodeUrls(questions) {
   return (questions || [])
     .map((question) => (question && question.url ? question.url.trim() : ''))
@@ -124,6 +102,8 @@ function applyStoredMcqAnswerSelection(questionIndex, selectedOptionIndexes) {
     return false;
   }
 
+  const selectedIndexesSet = new Set(selectedOptionIndexes);
+
   const inputName = getCurrentMcqInputName(questionIndex);
   const inputs = Array.from(document.querySelectorAll(`input[name="${inputName}"]`));
 
@@ -132,7 +112,7 @@ function applyStoredMcqAnswerSelection(questionIndex, selectedOptionIndexes) {
   }
 
   inputs.forEach((input, optionIndex) => {
-    const shouldSelect = selectedOptionIndexes.includes(optionIndex);
+    const shouldSelect = selectedIndexesSet.has(optionIndex);
     if (Boolean(input.checked) !== shouldSelect) {
       input.click();
     }
@@ -490,20 +470,29 @@ function submitAndEndTestSession() {
 
   isEndingTestSession = true;
   submitTest()
-    .then((success) => {
+    .then(({ success, message }) => {
       if (success) {
         endTestSession();
         return;
       }
 
       isEndingTestSession = false;
-      alert('Failed to submit test answers. Please try ending the test again.');
+      alert(message || 'Failed to submit test answers. Please try ending the test again.');
     })
     .catch((error) => {
       console.error('LeetCode Tracker: Error while ending test session:', error);
       isEndingTestSession = false;
       alert('Failed to submit test answers. Please try again.');
     });
+}
+
+function confirmManualEndAction() {
+  const confirmationText = window.prompt('Type "end" to finish and submit your test.');
+  if (confirmationText === null) {
+    return false;
+  }
+
+  return confirmationText.trim().toLowerCase() === 'end';
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -694,6 +683,11 @@ function createNavigationOverlay(navigationData) {
   });
 
   endButton?.addEventListener('click', () => {
+    if (!confirmManualEndAction()) {
+      alert('Test was not ended. Please type "end" to submit and finish.');
+      return;
+    }
+
     submitAndEndTestSession();
   });
 }
@@ -757,8 +751,8 @@ function submitTest() {
       const token = result.token;
 
       if (!navigationData || !navigationData.testId) {
-        console.error('LeetCode Tracker: Missing testNavigationData/testId for submission');
-        resolve(false);
+        console.warn('LeetCode Tracker: Missing testNavigationData/testId. Treating as already-ended session.');
+        resolve({ success: true, message: null });
         return;
       }
 
@@ -787,25 +781,55 @@ function submitTest() {
           submittedAt: new Date().toISOString()
         })
       })
-        .then((response) => response.json().then((data) => ({ ok: response.ok, data })))
-        .then(({ ok, data }) => {
-          if (!ok || !data?.success) {
-            console.error('LeetCode Tracker: Test submission failed:', data);
-            resolve(false);
+        .then(async (response) => {
+          let data = null;
+
+          try {
+            data = await response.json();
+          } catch {
+            data = null;
+          }
+
+          return {
+            ok: response.ok,
+            status: response.status,
+            data
+          };
+        })
+        .then(({ ok, status, data }) => {
+          if (ok && data?.success) {
+            resolve({ success: true, message: null });
             return;
           }
 
-          resolve(true);
+          const backendErrorMessage = String(data?.error || '').trim();
+          const hasReachedAttemptLimit =
+            status === 400 && /maximum\s+attempt\s+limit\s+reached/i.test(backendErrorMessage);
+
+          if (hasReachedAttemptLimit) {
+            console.warn('LeetCode Tracker: Attempt limit reached while ending test; treating as already submitted.');
+            resolve({ success: true, message: null });
+            return;
+          }
+
+          console.error('LeetCode Tracker: Test submission failed:', { status, data });
+          resolve({
+            success: false,
+            message: backendErrorMessage || 'Failed to submit test answers. Please try ending the test again.'
+          });
         })
         .catch((error) => {
           console.error('LeetCode Tracker: Error submitting test:', error);
-          resolve(false);
+          resolve({
+            success: false,
+            message: 'Unable to connect to server. Please ensure backend is running and try again.'
+          });
         });
     });
   });
 }
 
-function parseTestCaseStatsFromText(rawText) {
+function parsePassedTestCasesFromText(rawText) {
   const text = String(rawText || '').replace(/\s+/g, ' ').trim();
   if (!text) {
     return null;
@@ -831,20 +855,17 @@ function parseTestCaseStatsFromText(rawText) {
       continue;
     }
 
-    if (total <= 0 || passed < 0 || passed > total) {
+    if (passed < 0) {
       continue;
     }
 
-    return {
-      passed,
-      total
-    };
+    return passed;
   }
 
   return null;
 }
 
-function extractTestCasesFromSubmissionPage() {
+function extractPassedTestCasesFromSubmissionPage() {
   const selectorCandidates = [
     '[data-e2e="submission-result"]',
     '[data-cy="submission-result"]',
@@ -871,29 +892,29 @@ function extractTestCasesFromSubmissionPage() {
         continue;
       }
 
-      const parsed = parseTestCaseStatsFromText(text);
-      if (parsed) {
-        return parsed;
+      const passed = parsePassedTestCasesFromText(text);
+      if (Number.isFinite(passed)) {
+        return passed;
       }
     }
   }
 
-  return parseTestCaseStatsFromText(document.body?.textContent || '');
+  return parsePassedTestCasesFromText(document.body?.textContent || '');
 }
 
-function extractTestCasesFromSubmissionPageWithRetry(maxWaitMs = 3000, intervalMs = 200) {
+function extractPassedTestCasesFromSubmissionPageWithRetry(maxWaitMs = 3000, intervalMs = 200) {
   return new Promise((resolve) => {
     const startTime = Date.now();
 
     const attempt = () => {
-      const parsed = extractTestCasesFromSubmissionPage();
-      if (parsed) {
-        resolve(parsed);
+      const passed = extractPassedTestCasesFromSubmissionPage();
+      if (Number.isFinite(passed)) {
+        resolve(passed);
         return;
       }
 
       if (Date.now() - startTime >= maxWaitMs) {
-        resolve({ passed: 0, total: 0 });
+        resolve(0);
         return;
       }
 
@@ -933,14 +954,13 @@ function extractFromSubmissionsPage(submissionId, callback) {
 
   const numericSubmissionId = Number.parseInt(submissionId, 10);
   if (!Number.isFinite(numericSubmissionId) || numericSubmissionId <= 0) {
-    extractTestCasesFromSubmissionPageWithRetry(6000, 200).then((testCasesFromDom) => {
+    extractPassedTestCasesFromSubmissionPageWithRetry(6000, 200).then((passedTestCases) => {
       callback({
         status,
         runtime: 'N/A',
         memory: 'N/A',
         testCases: {
-          passed: testCasesFromDom.passed,
-          total: testCasesFromDom.total
+          passed: passedTestCases
         },
         problemName,
         code: '',
@@ -985,7 +1005,7 @@ function extractFromSubmissionsPage(submissionId, callback) {
   })
   .then(response => response.json())
   .then(async data => {
-    const testCasesFromDom = await extractTestCasesFromSubmissionPageWithRetry(6000, 200);
+    const passedTestCases = await extractPassedTestCasesFromSubmissionPageWithRetry(6000, 200);
 
     if (data.data && data.data.submissionDetails) {
       const details = data.data.submissionDetails;
@@ -1002,8 +1022,7 @@ function extractFromSubmissionsPage(submissionId, callback) {
         runtime: details.runtimeDisplay || 'N/A',
         memory: details.memoryDisplay || 'N/A',
         testCases: {
-          passed: testCasesFromDom.passed,
-          total: testCasesFromDom.total
+          passed: passedTestCases
         },
         problemName,
         code: details.code || '',
@@ -1017,8 +1036,7 @@ function extractFromSubmissionsPage(submissionId, callback) {
         runtime: 'N/A',
         memory: 'N/A',
         testCases: {
-          passed: testCasesFromDom.passed,
-          total: testCasesFromDom.total
+          passed: passedTestCases
         },
         problemName,
         code: '',
@@ -1029,14 +1047,13 @@ function extractFromSubmissionsPage(submissionId, callback) {
   })
   .catch(error => {
     console.error('LeetCode Tracker: Error fetching submission details:', error);
-    extractTestCasesFromSubmissionPageWithRetry(6000, 200).then((testCasesFromDom) => {
+    extractPassedTestCasesFromSubmissionPageWithRetry(6000, 200).then((passedTestCases) => {
       callback({
         status,
         runtime: 'N/A',
         memory: 'N/A',
         testCases: {
-          passed: testCasesFromDom.passed,
-          total: testCasesFromDom.total
+          passed: passedTestCases
         },
         problemName,
         code: '',
@@ -1090,28 +1107,6 @@ function $x(xpath) {
     null
   );
   return [...Array(snapshot.snapshotLength)].map((_, i) => snapshot.snapshotItem(i));
-}
-
-function waitForElement(selector) {
-  return new Promise(resolve => {
-    const element = document.querySelector(selector);
-    if (element) {
-      return resolve(element);
-    }
-
-    const observer = new MutationObserver(() => {
-      const element = document.querySelector(selector);
-      if (element) {
-        resolve(element);
-        observer.disconnect();
-      }
-    });
-
-    observer.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-    });
-  });
 }
 
 function waitForElementsByXpath(xpath) {
@@ -1173,6 +1168,20 @@ async function resetCode() {
 
 // Function to hide distracting elements
 function hideDistractingElements() {
+  let hideElementsScheduled = false;
+
+  const scheduleHideElements = () => {
+    if (hideElementsScheduled) {
+      return;
+    }
+
+    hideElementsScheduled = true;
+    setTimeout(() => {
+      hideElementsScheduled = false;
+      hideElements();
+    }, 200);
+  };
+
   // Function to hide elements
   const hideElements = () => {
     let hiddenCount = 0;
@@ -1495,7 +1504,7 @@ function hideDistractingElements() {
   const observer = new MutationObserver((mutations) => {
     mutations.forEach((mutation) => {
       if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
-        hideElements();
+        scheduleHideElements();
       }
     });
   });
@@ -1505,12 +1514,10 @@ function hideDistractingElements() {
     subtree: true
   });
 
-  // Also hide periodically
-  const hideInterval = setInterval(hideElements, 1000);
+  setTimeout(hideElements, 1500);
 
   // Stop after 60 seconds
   setTimeout(() => {
-    clearInterval(hideInterval);
     observer.disconnect();
   }, 60000);
 }
@@ -1575,6 +1582,12 @@ function monitorSubmissions() {
     setTimeout(monitorSubmissions, 2000);
     return;
   }
+
+  if (submitButton.dataset.leetcodeTrackerSubmitAttached === 'true') {
+    return;
+  }
+
+  submitButton.dataset.leetcodeTrackerSubmitAttached = 'true';
 
   // Add click listener to submit button
   submitButton.addEventListener('click', () => {
@@ -1651,7 +1664,7 @@ function extractSubmissionData() {
     status: 'unknown',
     runtime: 'N/A',
     memory: 'N/A',
-    testCases: { passed: 0, total: 0 },
+    testCases: { passed: 0 },
     language: 'Unknown',
     code: '',
     timestamp: new Date().toISOString()
@@ -1684,7 +1697,6 @@ function extractSubmissionData() {
     const testMatch = bodyText.match(/(\d+)\s*\/\s*(\d+)\s*test/i);
     if (testMatch) {
     submissionData.testCases.passed = parseInt(testMatch[1]);
-    submissionData.testCases.total = parseInt(testMatch[2]);
   }
 
   // Try to get language
