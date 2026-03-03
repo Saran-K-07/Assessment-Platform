@@ -33,6 +33,14 @@ function authenticateToken(req, res, next) {
   });
 }
 
+function normalizeGroupName(groupName) {
+  return String(groupName || '').trim().toLowerCase();
+}
+
+function isReservedWebGroup(groupName) {
+  return normalizeGroupName(groupName) === 'sudoer';
+}
+
 // Auth endpoints
 app.post('/api/auth/register', async (req, res) => {
   try {
@@ -40,6 +48,10 @@ app.post('/api/auth/register', async (req, res) => {
 
     if (!email || !password) {
       return res.status(400).json({ error: 'Email and password are required' });
+    }
+
+    if (isReservedWebGroup(group_name)) {
+      return res.status(403).json({ error: 'group_name "sudoer" cannot be set through web access' });
     }
 
     // Check if user already exists
@@ -127,6 +139,217 @@ app.get('/api/auth/me', authenticateToken, (req, res) => {
 
     res.json({ user });
   });
+});
+
+app.post('/api/users', authenticateToken, async (req, res) => {
+  try {
+    const {
+      email,
+      password,
+      department = null,
+      batch = null,
+      group_name = null,
+      role = 'user'
+    } = req.body || {};
+
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    const normalizedPassword = String(password || '');
+    const normalizedRole = String(role || 'user').trim().toLowerCase() || 'user';
+
+    if (!normalizedEmail || !normalizedPassword) {
+      return res.status(400).json({ error: 'Email and password are required' });
+    }
+
+    if (isReservedWebGroup(group_name)) {
+      return res.status(403).json({ error: 'group_name "sudoer" cannot be set through web access' });
+    }
+
+    db.get('SELECT id FROM users WHERE email = ?', [normalizedEmail], async (checkErr, existingUser) => {
+      if (checkErr) {
+        return res.status(500).json({ error: 'Database error while checking user' });
+      }
+
+      if (existingUser) {
+        return res.status(400).json({ error: 'User with this email already exists' });
+      }
+
+      const hashedPassword = await bcrypt.hash(normalizedPassword, 10);
+
+      db.run(
+        `
+          INSERT INTO users (email, password, department, batch, group_name, role)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `,
+        [
+          normalizedEmail,
+          hashedPassword,
+          department || null,
+          batch || null,
+          group_name || null,
+          normalizedRole
+        ],
+        function(insertErr) {
+          if (insertErr) {
+            return res.status(500).json({ error: 'Failed to create user' });
+          }
+
+          return res.status(201).json({
+            message: 'User created successfully',
+            userId: this.lastID
+          });
+        }
+      );
+    });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.get('/api/users', authenticateToken, (req, res) => {
+  db.all(
+    `
+      SELECT
+        id,
+        email,
+        department,
+        batch,
+        group_name,
+        role
+      FROM users
+      ORDER BY id DESC
+    `,
+    [],
+    (err, rows) => {
+      if (err) {
+        return res.status(500).json({ error: 'Database error while loading users' });
+      }
+
+      return res.json({
+        users: rows || []
+      });
+    }
+  );
+});
+
+app.put('/api/users/:id', authenticateToken, async (req, res) => {
+  try {
+    const userId = Number(req.params.id);
+
+    if (Number.isNaN(userId) || userId <= 0) {
+      return res.status(400).json({ error: 'Invalid user id' });
+    }
+
+    const {
+      email,
+      password,
+      department = null,
+      batch = null,
+      group_name = null,
+      role = 'user'
+    } = req.body || {};
+
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    const normalizedPassword = String(password || '');
+    const normalizedRole = String(role || 'user').trim().toLowerCase() || 'user';
+
+    if (!normalizedEmail) {
+      return res.status(400).json({ error: 'Email is required' });
+    }
+
+    if (isReservedWebGroup(group_name)) {
+      return res.status(403).json({ error: 'group_name "sudoer" cannot be set through web access' });
+    }
+
+    db.get('SELECT id FROM users WHERE id = ?', [userId], async (selectErr, existingUser) => {
+      if (selectErr) {
+        return res.status(500).json({ error: 'Database error while loading user' });
+      }
+
+      if (!existingUser) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+
+      db.get(
+        'SELECT id FROM users WHERE email = ? AND id != ?',
+        [normalizedEmail, userId],
+        async (checkErr, duplicateUser) => {
+          if (checkErr) {
+            return res.status(500).json({ error: 'Database error while checking email' });
+          }
+
+          if (duplicateUser) {
+            return res.status(400).json({ error: 'Another user already uses this email' });
+          }
+
+          if (normalizedPassword) {
+            const hashedPassword = await bcrypt.hash(normalizedPassword, 10);
+
+            db.run(
+              `
+                UPDATE users
+                SET
+                  email = ?,
+                  password = ?,
+                  department = ?,
+                  batch = ?,
+                  group_name = ?,
+                  role = ?
+                WHERE id = ?
+              `,
+              [
+                normalizedEmail,
+                hashedPassword,
+                department || null,
+                batch || null,
+                group_name || null,
+                normalizedRole,
+                userId
+              ],
+              (updateErr) => {
+                if (updateErr) {
+                  return res.status(500).json({ error: 'Failed to update user' });
+                }
+
+                return res.json({ message: 'User updated successfully' });
+              }
+            );
+
+            return;
+          }
+
+          db.run(
+            `
+              UPDATE users
+              SET
+                email = ?,
+                department = ?,
+                batch = ?,
+                group_name = ?,
+                role = ?
+              WHERE id = ?
+            `,
+            [
+              normalizedEmail,
+              department || null,
+              batch || null,
+              group_name || null,
+              normalizedRole,
+              userId
+            ],
+            (updateErr) => {
+              if (updateErr) {
+                return res.status(500).json({ error: 'Failed to update user' });
+              }
+
+              return res.json({ message: 'User updated successfully' });
+            }
+          );
+        }
+      );
+    });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
 });
 
 function syncTestCodesTable() {

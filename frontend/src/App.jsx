@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-const protectedRoutes = ['/dashboard', '/test/add', '/test/manage']
+const protectedRoutes = ['/dashboard', '/test/add', '/test/manage', '/user/add', '/user/manage']
 
 const createOption = () => ({ text: '', isCorrect: false, partialMarks: '' })
 const createMcqQuestion = () => ({
@@ -11,6 +11,8 @@ const createMcqQuestion = () => ({
   negativeMarks: 0
 })
 const createLeetcodeQuestion = () => ({ url: '', maxMarks: '' })
+const allowedUserRoles = ['admin', 'teacher', 'student']
+const normalizeUserRole = (role) => (allowedUserRoles.includes(role) ? role : 'student')
 const createTestConfiguration = () => ({
   restrictTabSwitching: false,
   preventCopyPaste: false,
@@ -74,6 +76,26 @@ function App() {
   const [submissionsLoading, setSubmissionsLoading] = useState(false)
   const [submissionsError, setSubmissionsError] = useState('')
   const [selectedSubmissionId, setSelectedSubmissionId] = useState(null)
+  const [addUserEmail, setAddUserEmail] = useState('')
+  const [addUserPassword, setAddUserPassword] = useState('')
+  const [addUserDepartment, setAddUserDepartment] = useState('')
+  const [addUserBatch, setAddUserBatch] = useState('')
+  const [addUserGroupName, setAddUserGroupName] = useState('')
+  const [addUserRole, setAddUserRole] = useState('student')
+  const [addUserLoading, setAddUserLoading] = useState(false)
+  const [addUserError, setAddUserError] = useState('')
+  const [addUserSuccess, setAddUserSuccess] = useState('')
+  const [managedUsers, setManagedUsers] = useState([])
+  const [manageUsersLoading, setManageUsersLoading] = useState(false)
+  const [manageUsersError, setManageUsersError] = useState('')
+  const [manageUsersSuccess, setManageUsersSuccess] = useState('')
+  const [editingUserId, setEditingUserId] = useState(null)
+  const [editUserEmail, setEditUserEmail] = useState('')
+  const [editUserPassword, setEditUserPassword] = useState('')
+  const [editUserDepartment, setEditUserDepartment] = useState('')
+  const [editUserBatch, setEditUserBatch] = useState('')
+  const [editUserGroupName, setEditUserGroupName] = useState('')
+  const [editUserRole, setEditUserRole] = useState('student')
 
   useEffect(() => {
     const storedUser = localStorage.getItem('authUser')
@@ -162,6 +184,14 @@ function App() {
   }, [currentPath, user])
 
   useEffect(() => {
+    if (currentPath !== '/user/manage' || !user) {
+      return
+    }
+
+    loadManagedUsers()
+  }, [currentPath, user])
+
+  useEffect(() => {
     if (!publicTest) {
       setPublicMcqAnswers({})
       return
@@ -242,6 +272,38 @@ function App() {
       setManageError('Unable to connect to server')
     } finally {
       setManageLoading(false)
+    }
+  }
+
+  const loadManagedUsers = async () => {
+    const token = localStorage.getItem('authToken')
+    if (!token) {
+      setManageUsersError('Please login again')
+      return
+    }
+
+    setManageUsersLoading(true)
+    setManageUsersError('')
+
+    try {
+      const response = await fetch('/api/users', {
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        setManageUsersError(data.error || 'Unable to load users')
+        return
+      }
+
+      setManagedUsers(data.users || [])
+    } catch {
+      setManageUsersError('Unable to connect to server')
+    } finally {
+      setManageUsersLoading(false)
     }
   }
 
@@ -572,6 +634,298 @@ function App() {
             </div>
           ) : null}
         </section>
+      ) : null}
+    </section>
+  )
+
+  const resetAddUserForm = () => {
+    setAddUserEmail('')
+    setAddUserPassword('')
+    setAddUserDepartment('')
+    setAddUserBatch('')
+    setAddUserGroupName('')
+    setAddUserRole('student')
+  }
+
+  const handleAddUserSubmit = async (event) => {
+    event.preventDefault()
+    setAddUserError('')
+    setAddUserSuccess('')
+
+    const token = localStorage.getItem('authToken')
+    if (!token) {
+      setAddUserError('Please login again')
+      return
+    }
+
+    setAddUserLoading(true)
+
+    try {
+      const response = await fetch('/api/users', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          email: addUserEmail,
+          password: addUserPassword,
+          department: addUserDepartment,
+          batch: addUserBatch,
+          group_name: addUserGroupName,
+          role: addUserRole
+        })
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        setAddUserError(data.error || 'Unable to add user')
+        return
+      }
+
+      setAddUserSuccess(`User created successfully (ID: ${data.userId})`)
+      resetAddUserForm()
+    } catch {
+      setAddUserError('Unable to connect to server')
+    } finally {
+      setAddUserLoading(false)
+    }
+  }
+
+  const startEditManagedUser = (selectedUser) => {
+    setManageUsersError('')
+    setManageUsersSuccess('')
+    setEditingUserId(selectedUser.id)
+    setEditUserEmail(selectedUser.email || '')
+    setEditUserPassword('')
+    setEditUserDepartment(selectedUser.department || '')
+    setEditUserBatch(selectedUser.batch || '')
+    setEditUserGroupName(selectedUser.group_name || '')
+    setEditUserRole(normalizeUserRole(selectedUser.role))
+  }
+
+  const cancelEditManagedUser = () => {
+    setEditingUserId(null)
+    setEditUserEmail('')
+    setEditUserPassword('')
+    setEditUserDepartment('')
+    setEditUserBatch('')
+    setEditUserGroupName('')
+    setEditUserRole('student')
+  }
+
+  const handleManageUserUpdateSubmit = async (event) => {
+    event.preventDefault()
+    setManageUsersError('')
+    setManageUsersSuccess('')
+
+    const token = localStorage.getItem('authToken')
+    if (!token) {
+      setManageUsersError('Please login again')
+      return
+    }
+
+    if (!editingUserId) {
+      setManageUsersError('No user selected for editing')
+      return
+    }
+
+    setManageUsersLoading(true)
+
+    try {
+      const response = await fetch(`/api/users/${editingUserId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          email: editUserEmail,
+          password: editUserPassword,
+          department: editUserDepartment,
+          batch: editUserBatch,
+          group_name: editUserGroupName,
+          role: editUserRole
+        })
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        setManageUsersError(data.error || 'Unable to update user')
+        return
+      }
+
+      setManageUsersSuccess('User updated successfully')
+      cancelEditManagedUser()
+      loadManagedUsers()
+    } catch {
+      setManageUsersError('Unable to connect to server')
+    } finally {
+      setManageUsersLoading(false)
+    }
+  }
+
+  const renderAddUserPage = () => (
+    <form onSubmit={handleAddUserSubmit} className="form section-form">
+      <label htmlFor="add-user-email">Email</label>
+      <input
+        id="add-user-email"
+        type="email"
+        value={addUserEmail}
+        onChange={(event) => setAddUserEmail(event.target.value)}
+        required
+      />
+
+      <label htmlFor="add-user-password">Password</label>
+      <input
+        id="add-user-password"
+        type="password"
+        value={addUserPassword}
+        onChange={(event) => setAddUserPassword(event.target.value)}
+        required
+      />
+
+      <label htmlFor="add-user-department">Department</label>
+      <input
+        id="add-user-department"
+        value={addUserDepartment}
+        onChange={(event) => setAddUserDepartment(event.target.value)}
+      />
+
+      <label htmlFor="add-user-batch">Batch</label>
+      <input
+        id="add-user-batch"
+        value={addUserBatch}
+        onChange={(event) => setAddUserBatch(event.target.value)}
+      />
+
+      <label htmlFor="add-user-group">Group Name</label>
+      <input
+        id="add-user-group"
+        value={addUserGroupName}
+        onChange={(event) => setAddUserGroupName(event.target.value)}
+      />
+
+      <label htmlFor="add-user-role">Role</label>
+      <select
+        id="add-user-role"
+        value={addUserRole}
+        onChange={(event) => setAddUserRole(event.target.value)}
+      >
+        <option value="admin">admin</option>
+        <option value="teacher">teacher</option>
+        <option value="student">student</option>
+      </select>
+
+      <button type="submit" disabled={addUserLoading}>
+        {addUserLoading ? 'Saving...' : 'Create User'}
+      </button>
+
+      {addUserError ? <p className="error">{addUserError}</p> : null}
+      {addUserSuccess ? <p className="success">{addUserSuccess}</p> : null}
+    </form>
+  )
+
+  const renderManageUserPage = () => (
+    <section className="manage-tests-wrapper">
+      <div className="manage-tests-header">
+        <button type="button" onClick={loadManagedUsers} disabled={manageUsersLoading}>
+          {manageUsersLoading ? 'Refreshing...' : 'Refresh'}
+        </button>
+      </div>
+
+      {editingUserId ? (
+        <form onSubmit={handleManageUserUpdateSubmit} className="form section-form subsection">
+          <h3>Editing User ID: {editingUserId}</h3>
+
+          <label htmlFor="edit-user-email">Email</label>
+          <input
+            id="edit-user-email"
+            type="email"
+            value={editUserEmail}
+            onChange={(event) => setEditUserEmail(event.target.value)}
+            required
+          />
+
+          <label htmlFor="edit-user-password">New Password (optional)</label>
+          <input
+            id="edit-user-password"
+            type="password"
+            value={editUserPassword}
+            onChange={(event) => setEditUserPassword(event.target.value)}
+          />
+
+          <label htmlFor="edit-user-department">Department</label>
+          <input
+            id="edit-user-department"
+            value={editUserDepartment}
+            onChange={(event) => setEditUserDepartment(event.target.value)}
+          />
+
+          <label htmlFor="edit-user-batch">Batch</label>
+          <input
+            id="edit-user-batch"
+            value={editUserBatch}
+            onChange={(event) => setEditUserBatch(event.target.value)}
+          />
+
+          <label htmlFor="edit-user-group">Group Name</label>
+          <input
+            id="edit-user-group"
+            value={editUserGroupName}
+            onChange={(event) => setEditUserGroupName(event.target.value)}
+          />
+
+          <label htmlFor="edit-user-role">Role</label>
+          <select
+            id="edit-user-role"
+            value={editUserRole}
+            onChange={(event) => setEditUserRole(event.target.value)}
+          >
+            <option value="admin">admin</option>
+            <option value="teacher">teacher</option>
+            <option value="student">student</option>
+          </select>
+
+          <button type="submit" disabled={manageUsersLoading}>
+            {manageUsersLoading ? 'Saving...' : 'Update User'}
+          </button>
+          <button type="button" onClick={cancelEditManagedUser}>
+            Cancel Edit
+          </button>
+        </form>
+      ) : null}
+
+      {manageUsersError ? <p className="error">{manageUsersError}</p> : null}
+      {manageUsersSuccess ? <p className="success">{manageUsersSuccess}</p> : null}
+
+      {!manageUsersLoading && managedUsers.length === 0 ? (
+        <p>No users found.</p>
+      ) : null}
+
+      {!manageUsersLoading && managedUsers.length > 0 ? (
+        <div className="manage-tests-list">
+          {managedUsers.map((managedUser) => (
+            <article key={managedUser.id} className="manage-test-card">
+              <h3>{managedUser.email}</h3>
+              <p>User ID: {managedUser.id}</p>
+              <p>Role: {managedUser.role || 'user'}</p>
+              <p>Department: {managedUser.department || 'N/A'}</p>
+              <p>Batch: {managedUser.batch || 'N/A'}</p>
+              <p>Group: {managedUser.group_name || 'N/A'}</p>
+              <div className="manage-test-actions">
+                <button
+                  type="button"
+                  onClick={() => startEditManagedUser(managedUser)}
+                >
+                  Edit User
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
       ) : null}
     </section>
   )
@@ -1232,6 +1586,14 @@ function App() {
       pageTitle = 'Manage Test'
     }
 
+    if (currentPath === '/user/add') {
+      pageTitle = 'Add User'
+    }
+
+    if (currentPath === '/user/manage') {
+      pageTitle = 'Manage User'
+    }
+
     let content = (
       <>
         <p className="success">Welcome, {user.email}</p>
@@ -1244,6 +1606,14 @@ function App() {
 
     if (currentPath === '/test/manage') {
       content = renderManageTestPage()
+    }
+
+    if (currentPath === '/user/add') {
+      content = renderAddUserPage()
+    }
+
+    if (currentPath === '/user/manage') {
+      content = renderManageUserPage()
     }
 
     return (
@@ -1263,6 +1633,22 @@ function App() {
             onClick={() => navigateTo('/test/manage')}
           >
             Manage Test
+          </button>
+
+          <p className="sidebar-title">User</p>
+          <button
+            type="button"
+            className="nav-button"
+            onClick={() => navigateTo('/user/add')}
+          >
+            Add User
+          </button>
+          <button
+            type="button"
+            className="nav-button"
+            onClick={() => navigateTo('/user/manage')}
+          >
+            Manage User
           </button>
         </aside>
 

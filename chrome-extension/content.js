@@ -805,6 +805,115 @@ function submitTest() {
   });
 }
 
+function parseTestCaseStatsFromText(rawText) {
+  const text = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!text) {
+    return null;
+  }
+
+  const patterns = [
+    /(\d+)\s*\/\s*(\d+)\s*(?:test\s*cases?|testcases?|tests?)\s*(?:passed|pass)?/i,
+    /(?:test\s*cases?|testcases?|tests?)\s*(?:passed|pass)?\s*[:\-]?\s*(\d+)\s*\/\s*(\d+)/i,
+    /(?:passed|pass)\s*[:\-]?\s*(\d+)\s*\/\s*(\d+)\s*(?:test\s*cases?|testcases?|tests?)?/i,
+    /(\d+)\s*(?:out\s*of|of)\s*(\d+)\s*(?:test\s*cases?|testcases?|tests?)/i
+  ];
+
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    if (!match) {
+      continue;
+    }
+
+    const passed = Number.parseInt(match[1], 10);
+    const total = Number.parseInt(match[2], 10);
+
+    if (!Number.isFinite(passed) || !Number.isFinite(total)) {
+      continue;
+    }
+
+    if (total <= 0 || passed < 0 || passed > total) {
+      continue;
+    }
+
+    return {
+      passed,
+      total
+    };
+  }
+
+  return null;
+}
+
+function extractTestCasesFromSubmissionPage() {
+  const selectorCandidates = [
+    '[data-e2e="submission-result"]',
+    '[data-cy="submission-result"]',
+    '[data-cy="result"]',
+    '[data-e2e*="result"]',
+    '[data-cy*="result"]',
+    '[data-e2e*="test"]',
+    '[data-cy*="test"]',
+    '[class*="result"]',
+    '[id*="result"]',
+    '.submission-result',
+    '.result-container',
+    '.result-panel',
+    '.ant-card-body'
+  ];
+
+  const testKeywordPattern = /test\s*cases?|testcases?|tests?\s*passed|passed\s*tests?/i;
+
+  for (const selector of selectorCandidates) {
+    const elements = document.querySelectorAll(selector);
+    for (const element of elements) {
+      const text = element?.textContent || '';
+      if (!testKeywordPattern.test(text)) {
+        continue;
+      }
+
+      const parsed = parseTestCaseStatsFromText(text);
+      if (parsed) {
+        return parsed;
+      }
+    }
+  }
+
+  return parseTestCaseStatsFromText(document.body?.textContent || '');
+}
+
+function extractTestCasesFromSubmissionPageWithRetry(maxWaitMs = 3000, intervalMs = 200) {
+  return new Promise((resolve) => {
+    const startTime = Date.now();
+
+    const attempt = () => {
+      const parsed = extractTestCasesFromSubmissionPage();
+      if (parsed) {
+        resolve(parsed);
+        return;
+      }
+
+      if (Date.now() - startTime >= maxWaitMs) {
+        resolve({ passed: 0, total: 0 });
+        return;
+      }
+
+      setTimeout(attempt, intervalMs);
+    };
+
+    attempt();
+  });
+}
+
+function extractSubmissionIdFromCurrentUrl() {
+  const source = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  const match = source.match(/\/submissions\/(\d+)(?:\/|$|\?|#)/);
+  if (!match) {
+    return null;
+  }
+
+  return match[1];
+}
+
 // Function to extract data from submissions detail page
 function extractFromSubmissionsPage(submissionId, callback) {
   // Extract problem name from URL
@@ -820,6 +929,26 @@ function extractFromSubmissionsPage(submissionId, callback) {
   } else if (pageText.includes('Wrong Answer') || pageText.includes('Time Limit') ||
              pageText.includes('Runtime Error') || pageText.includes('Failed')) {
     status = 'failed';
+  }
+
+  const numericSubmissionId = Number.parseInt(submissionId, 10);
+  if (!Number.isFinite(numericSubmissionId) || numericSubmissionId <= 0) {
+    extractTestCasesFromSubmissionPageWithRetry(6000, 200).then((testCasesFromDom) => {
+      callback({
+        status,
+        runtime: 'N/A',
+        memory: 'N/A',
+        testCases: {
+          passed: testCasesFromDom.passed,
+          total: testCasesFromDom.total
+        },
+        problemName,
+        code: '',
+        language: 'Unknown',
+        timestamp: new Date().toISOString()
+      });
+    });
+    return;
   }
 
   // Fetch submission details using GraphQL API
@@ -845,19 +974,19 @@ function extractFromSubmissionsPage(submissionId, callback) {
               questionId
               titleSlug
             }
-            totalCorrect
-            totalTestcases
             statusCode
           }
         }
       `,
       variables: {
-        submissionId: parseInt(submissionId),
+        submissionId: numericSubmissionId,
       },
     }),
   })
   .then(response => response.json())
-  .then(data => {
+  .then(async data => {
+    const testCasesFromDom = await extractTestCasesFromSubmissionPageWithRetry(6000, 200);
+
     if (data.data && data.data.submissionDetails) {
       const details = data.data.submissionDetails;
 
@@ -873,8 +1002,8 @@ function extractFromSubmissionsPage(submissionId, callback) {
         runtime: details.runtimeDisplay || 'N/A',
         memory: details.memoryDisplay || 'N/A',
         testCases: {
-          passed: details.totalCorrect || 0,
-          total: details.totalTestcases || 0
+          passed: testCasesFromDom.passed,
+          total: testCasesFromDom.total
         },
         problemName,
         code: details.code || '',
@@ -883,12 +1012,38 @@ function extractFromSubmissionsPage(submissionId, callback) {
       };
       callback(submissionData);
     } else {
-      callback(null);
+      callback({
+        status,
+        runtime: 'N/A',
+        memory: 'N/A',
+        testCases: {
+          passed: testCasesFromDom.passed,
+          total: testCasesFromDom.total
+        },
+        problemName,
+        code: '',
+        language: 'Unknown',
+        timestamp: new Date().toISOString()
+      });
     }
   })
   .catch(error => {
     console.error('LeetCode Tracker: Error fetching submission details:', error);
-    callback(null);
+    extractTestCasesFromSubmissionPageWithRetry(6000, 200).then((testCasesFromDom) => {
+      callback({
+        status,
+        runtime: 'N/A',
+        memory: 'N/A',
+        testCases: {
+          passed: testCasesFromDom.passed,
+          total: testCasesFromDom.total
+        },
+        problemName,
+        code: '',
+        language: 'Unknown',
+        timestamp: new Date().toISOString()
+      });
+    });
   });
 }
 
@@ -1526,8 +1681,8 @@ function extractSubmissionData() {
   }
 
   // Try to get test cases
-  const testMatch = bodyText.match(/(\d+)\s*\/\s*(\d+)\s*test/i);
-  if (testMatch) {
+    const testMatch = bodyText.match(/(\d+)\s*\/\s*(\d+)\s*test/i);
+    if (testMatch) {
     submissionData.testCases.passed = parseInt(testMatch[1]);
     submissionData.testCases.total = parseInt(testMatch[2]);
   }
@@ -1607,19 +1762,16 @@ function initLeetcodeMonitoringForActiveTestSession() {
     hideDistractingElements();
 
     if (window.location.pathname.includes('/submissions/')) {
-      const match = window.location.pathname.match(/\/submissions\/(\d+)\//);
-      if (match) {
-        const submissionId = match[1];
-        extractFromSubmissionsPage(submissionId, (data) => {
-          if (data) {
-            persistLeetcodeSubmissionResponse(data);
-            chrome.runtime.sendMessage({
-              type: 'submissionData',
-              data
-            });
-          }
-        });
-      }
+      const submissionId = extractSubmissionIdFromCurrentUrl();
+      extractFromSubmissionsPage(submissionId, (data) => {
+        if (data) {
+          persistLeetcodeSubmissionResponse(data);
+          chrome.runtime.sendMessage({
+            type: 'submissionData',
+            data
+          });
+        }
+      });
 
       return;
     }
