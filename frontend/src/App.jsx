@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
 const protectedRoutes = ['/dashboard', '/test/add', '/test/manage', '/user/add', '/user/manage']
+const publicStandaloneRoutes = ['/download']
 
 const createOption = () => ({ text: '', isCorrect: false, partialMarks: '' })
 const createMcqQuestion = () => ({
@@ -157,7 +158,7 @@ function App() {
       return
     }
 
-    if (user && !protectedRoutes.includes(currentPath) && !publicTestId) {
+    if (user && !protectedRoutes.includes(currentPath) && !publicTestId && !publicStandaloneRoutes.includes(currentPath)) {
       navigateTo('/dashboard')
     }
   }, [user, currentPath])
@@ -847,6 +848,49 @@ function App() {
     }
   }
 
+  const deleteManagedUser = async (userId) => {
+    const token = localStorage.getItem('authToken')
+    if (!token) {
+      setManageUsersError('Please login again')
+      return
+    }
+
+    setManageUsersError('')
+    setManageUsersSuccess('')
+    setManageUsersLoading(true)
+
+    try {
+      const response = await fetch(`/api/users/${userId}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      })
+
+      const data = await response.json()
+
+      if (shouldRedirectToLoginFromTokenError(response, data)) {
+        return
+      }
+
+      if (!response.ok) {
+        setManageUsersError(data.error || 'Unable to delete user')
+        return
+      }
+
+      if (editingUserId === userId) {
+        cancelEditManagedUser()
+      }
+
+      setManageUsersSuccess('User deleted successfully')
+      setManagedUsers((previous) => previous.filter((managedUser) => managedUser.id !== userId))
+    } catch {
+      setManageUsersError('Unable to connect to server')
+    } finally {
+      setManageUsersLoading(false)
+    }
+  }
+
   const renderAddUserPage = () => (
     <form onSubmit={handleAddUserSubmit} className="form section-form">
       <label htmlFor="add-user-email">Email</label>
@@ -1001,6 +1045,18 @@ function App() {
                   onClick={() => startEditManagedUser(managedUser)}
                 >
                   Edit User
+                </button>
+                <button
+                  type="button"
+                  className="danger-button"
+                  onClick={() => {
+                    const shouldDelete = window.confirm(`Delete user ${managedUser.email}?`)
+                    if (shouldDelete) {
+                      deleteManagedUser(managedUser.id)
+                    }
+                  }}
+                >
+                  Delete User
                 </button>
               </div>
             </article>
@@ -1600,8 +1656,44 @@ function App() {
     }
   }
 
+  const renderDownloadPage = () => (
+    <main className="page">
+      <section className="card public-test-card">
+        <h1>Install Chrome Extension</h1>
+        <p>Download the latest extension package from server and load it in Chrome.</p>
+
+        {(() => {
+          const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:'
+          const hostName = window.location.hostname
+          const directDownloadUrl = `${protocol}//${hostName}:4300/api/extension/download`
+
+          return (
+            <p>
+              <a href={directDownloadUrl}>Download Extension ZIP</a>
+            </p>
+          )
+        })()}
+
+        {window.location.hostname === 'localhost' ? (
+          <p className="error">Open this page using your laptop IP (not localhost) for backend download access.</p>
+        ) : null}
+
+        <ol>
+          <li>Extract the downloaded ZIP.</li>
+          <li>Open <strong>chrome://extensions/</strong> in Chrome.</li>
+          <li>Enable <strong>Developer mode</strong>.</li>
+          <li>Click <strong>Load unpacked</strong> and select the extracted extension folder.</li>
+        </ol>
+      </section>
+    </main>
+  )
+
   const publicTestId = getTestIdFromPath(currentPath)
   const canAccessTest = hasExtensionAccessMarker()
+
+  if (currentPath === '/download') {
+    return renderDownloadPage()
+  }
 
   if (publicTestId) {
     return (
@@ -1728,45 +1820,70 @@ function App() {
     return (
       <main className="app-layout">
         <aside className="sidebar">
-          <p className="sidebar-title">Test</p>
-          <button
-            type="button"
-            className="nav-button"
-            onClick={() => navigateTo('/test/add')}
-          >
-            Add Test
-          </button>
-          <button
-            type="button"
-            className="nav-button"
-            onClick={() => navigateTo('/test/manage')}
-          >
-            Manage Test
-          </button>
+          <div className="sidebar-header">
+            <div className="sidebar-logo">IA</div>
+            <span className="sidebar-brand">IAmNeo</span>
+          </div>
 
-          <p className="sidebar-title">User</p>
-          <button
-            type="button"
-            className="nav-button"
-            onClick={() => navigateTo('/user/add')}
-          >
-            Add User
-          </button>
-          <button
-            type="button"
-            className="nav-button"
-            onClick={() => navigateTo('/user/manage')}
-          >
-            Manage User
-          </button>
+          <nav>
+            <p className="sidebar-title">Tests</p>
+            <button
+              type="button"
+              className={`nav-button ${currentPath === '/test/add' ? 'active' : ''}`}
+              onClick={() => navigateTo('/test/add')}
+            >
+              <svg className="nav-button-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
+              Add Test
+            </button>
+            <button
+              type="button"
+              className={`nav-button ${currentPath === '/test/manage' ? 'active' : ''}`}
+              onClick={() => navigateTo('/test/manage')}
+            >
+              <svg className="nav-button-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" /></svg>
+              Manage Tests
+            </button>
+
+            <p className="sidebar-title">Users</p>
+            <button
+              type="button"
+              className={`nav-button ${currentPath === '/user/add' ? 'active' : ''}`}
+              onClick={() => navigateTo('/user/add')}
+            >
+              <svg className="nav-button-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z" /></svg>
+              Add User
+            </button>
+            <button
+              type="button"
+              className={`nav-button ${currentPath === '/user/manage' ? 'active' : ''}`}
+              onClick={() => navigateTo('/user/manage')}
+            >
+              <svg className="nav-button-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" /></svg>
+              Manage Users
+            </button>
+          </nav>
+
+          <div className="sidebar-footer">
+            <div className="sidebar-user">
+              <div className="sidebar-user-avatar">{user?.email?.charAt(0).toUpperCase() || 'U'}</div>
+              <div className="sidebar-user-info">
+                <div className="sidebar-user-email">{user?.email || 'User'}</div>
+                <div className="sidebar-user-role">{user?.role || 'Admin'}</div>
+              </div>
+            </div>
+            <button type="button" className="nav-button danger-button" onClick={handleLogout}>
+              <svg className="nav-button-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
+              Logout
+            </button>
+          </div>
         </aside>
 
         <section className="content">
-          <h1>{pageTitle}</h1>
+          <header className="content-header">
+            <h1>{pageTitle}</h1>
+            {currentPath === '/dashboard' && <p>Welcome back! Select an option from the sidebar to get started.</p>}
+          </header>
           {content}
-          <button type="button" onClick={handleLogout}>
-            Logout
-          </button>
         </section>
       </main>
     )
@@ -1775,25 +1892,32 @@ function App() {
   return (
     <main className="page">
       <section className="card">
-        <h1>Login</h1>
+        <h1>IAmNeo</h1>
+        <p className="card-subtitle">Sign in to your account</p>
         <form onSubmit={handleSubmit} className="form">
-          <label htmlFor="email">Email</label>
-          <input
-            id="email"
-            type="email"
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            required
-          />
+          <div className="form-group">
+            <label htmlFor="email">Email</label>
+            <input
+              id="email"
+              type="email"
+              placeholder="your@email.com"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              required
+            />
+          </div>
 
-          <label htmlFor="password">Password</label>
-          <input
-            id="password"
-            type="password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            required
-          />
+          <div className="form-group">
+            <label htmlFor="password">Password</label>
+            <input
+              id="password"
+              type="password"
+              placeholder="Enter your password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              required
+            />
+          </div>
 
           <button type="submit" disabled={isLoading}>
             {isLoading ? 'Signing in...' : 'Sign In'}

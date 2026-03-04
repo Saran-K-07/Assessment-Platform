@@ -1,5 +1,8 @@
 // popup.js
 document.addEventListener('DOMContentLoaded', () => {
+  const DEFAULT_API_BASE_URL = 'http://localhost:4300';
+  const LEGACY_API_BASE_URLS = new Set(['http://localhost:3000', 'http://localhost:3001']);
+
   const loginSection = document.getElementById('loginSection');
   const optionsSection = document.getElementById('optionsSection');
   const emailInput = document.getElementById('email');
@@ -7,37 +10,144 @@ document.addEventListener('DOMContentLoaded', () => {
   const loginBtn = document.getElementById('loginBtn');
   const logoutBtn = document.getElementById('logoutBtn');
   const authStatus = document.getElementById('authStatus');
-  const userInfo = document.getElementById('userInfo');
+  const userEmailDisplay = document.getElementById('userEmail');
   const testCodeInput = document.getElementById('testCode');
   const submitTestCodeBtn = document.getElementById('submitTestCode');
   const testResult = document.getElementById('testResult');
+
+  function isPrivateOrLocalHost(hostName) {
+    if (!hostName) {
+      return false;
+    }
+
+    if (hostName === 'localhost' || hostName === '127.0.0.1') {
+      return true;
+    }
+
+    if (/^10\./.test(hostName)) {
+      return true;
+    }
+
+    if (/^192\.168\./.test(hostName)) {
+      return true;
+    }
+
+    const match172 = hostName.match(/^172\.(\d{1,3})\./);
+    if (match172) {
+      const secondOctet = Number(match172[1]);
+      if (secondOctet >= 16 && secondOctet <= 31) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  function getApiBaseFromUrl(url) {
+    try {
+      const parsedUrl = new URL(url);
+      const hostName = parsedUrl.hostname;
+
+      if (!isPrivateOrLocalHost(hostName)) {
+        return DEFAULT_API_BASE_URL;
+      }
+
+      return `http://${hostName}:4300`;
+    } catch {
+      return DEFAULT_API_BASE_URL;
+    }
+  }
+
+  function normalizeApiBaseUrl(rawValue) {
+    const trimmed = String(rawValue || '').trim();
+    if (!trimmed) {
+      return '';
+    }
+
+    if (LEGACY_API_BASE_URLS.has(trimmed)) {
+      return DEFAULT_API_BASE_URL;
+    }
+
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:') {
+        return '';
+      }
+
+      if (!isPrivateOrLocalHost(parsed.hostname)) {
+        return '';
+      }
+
+      return `http://${parsed.hostname}:4300`;
+    } catch {
+      return '';
+    }
+  }
+
+  function resolveApiBaseUrl() {
+    return new Promise((resolve) => {
+      chrome.storage.local.get(['apiBaseUrl', 'testNavigationData'], (storedResult) => {
+        const normalizedStoredValue = normalizeApiBaseUrl(storedResult.apiBaseUrl);
+        if (normalizedStoredValue) {
+          if (normalizedStoredValue !== storedResult.apiBaseUrl) {
+            chrome.storage.local.set({ apiBaseUrl: normalizedStoredValue }, () => {
+              resolve(normalizedStoredValue);
+            });
+            return;
+          }
+
+          resolve(normalizedStoredValue);
+          return;
+        }
+
+        const fromTestUrl = getApiBaseFromUrl(storedResult?.testNavigationData?.testUrl || '');
+        if (fromTestUrl) {
+          chrome.storage.local.set({ apiBaseUrl: fromTestUrl }, () => {
+            resolve(fromTestUrl);
+          });
+          return;
+        }
+
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+          const activeUrl = tabs?.[0]?.url || '';
+          const apiBaseUrl = getApiBaseFromUrl(activeUrl);
+
+          chrome.storage.local.set({ apiBaseUrl }, () => {
+            resolve(apiBaseUrl);
+          });
+        });
+      });
+    });
+  }
 
   // Check if user is logged in
   function checkAuth() {
     chrome.storage.local.get(['token', 'user'], (result) => {
       if (result.token && result.user) {
-        fetch('http://localhost:3000/api/auth/me', {
-          headers: {
-            Authorization: `Bearer ${result.token}`
-          }
-        })
-          .then((response) => response.json().then((data) => ({ response, data })))
-          .then(({ response, data }) => {
-            if (!response.ok) {
-              if ((response.status === 401 || response.status === 403) && data?.tokenExpired) {
-                forceLoginFromExpiredToken('Session expired. Please login again.')
+        resolveApiBaseUrl().then((apiBaseUrl) => {
+          fetch(`${apiBaseUrl}/api/auth/me`, {
+            headers: {
+              Authorization: `Bearer ${result.token}`
+            }
+          })
+            .then((response) => response.json().then((data) => ({ response, data })))
+            .then(({ response, data }) => {
+              if (!response.ok) {
+                if ((response.status === 401 || response.status === 403) && data?.tokenExpired) {
+                  forceLoginFromExpiredToken('Session expired. Please login again.')
+                  return
+                }
+
+                showLogin()
                 return
               }
 
-              showLogin()
-              return
-            }
-
-            showOptions(result.user)
-          })
-          .catch(() => {
-            showOptions(result.user)
-          })
+              showOptions(result.user)
+            })
+            .catch(() => {
+              showOptions(result.user)
+            })
+        })
       } else {
         showLogin();
       }
@@ -52,7 +162,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function showOptions(user) {
     loginSection.classList.add('hidden');
     optionsSection.classList.remove('hidden');
-    userInfo.innerHTML = `<strong>${user.email}</strong><br>${user.department || 'No department'}`;
+    userEmailDisplay.textContent = user.email || 'User';
   }
 
   function showStatus(message, isError = false) {
@@ -64,7 +174,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function forceLoginFromExpiredToken(message = 'Session expired. Please login again.') {
-    chrome.storage.local.remove(['token', 'user', 'testNavigationData'], () => {
+    chrome.storage.local.remove(['token', 'user', 'testNavigationData', 'apiBaseUrl'], () => {
       showLogin()
       testResult.innerHTML = ''
       showStatus(message, true)
@@ -96,7 +206,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // Login function
   async function login(email, password) {
     try {
-      const response = await fetch('http://localhost:3000/api/auth/login', {
+      const apiBaseUrl = await resolveApiBaseUrl();
+      const response = await fetch(`${apiBaseUrl}/api/auth/login`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -132,13 +243,14 @@ document.addEventListener('DOMContentLoaded', () => {
   async function submitTestCode(testCode) {
     try {
       const { token, user: currentUser } = await getAuthContext();
+      const apiBaseUrl = await resolveApiBaseUrl();
 
       if (!token) {
         testResult.innerHTML = '<div style="color: red; margin-top: 8px;">Please login first</div>';
         return;
       }
 
-      const response = await fetch('http://localhost:3000/api/test', {
+      const response = await fetch(`${apiBaseUrl}/api/test`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -156,11 +268,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (testId) {
           try {
-            const testDetailsResponse = await fetch(`http://localhost:3000/api/tests/${testId}`);
+            const testDetailsResponse = await fetch(`${apiBaseUrl}/api/tests/${testId}`);
             const testDetailsData = await testDetailsResponse.json();
 
             if (testDetailsResponse.ok && testDetailsData.test) {
               const navigationData = {
+                apiBaseUrl,
                 testId,
                 testUrl: extensionTestUrl,
                 testCode,
@@ -231,7 +344,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Logout function
   function logout() {
-    chrome.storage.local.remove(['token', 'user', 'testNavigationData'], () => {
+    chrome.storage.local.remove(['token', 'user', 'testNavigationData', 'apiBaseUrl'], () => {
       showLogin();
       showStatus('Logged out successfully');
     });

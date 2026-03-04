@@ -66,6 +66,27 @@ function clearTestSessionState() {
   });
 }
 
+function normalizeApiBaseUrl(apiBaseUrl, testUrl) {
+  const rawValue = String(apiBaseUrl || '').trim();
+  if (rawValue === 'http://localhost:3000' || rawValue === 'http://localhost:3001') {
+    return 'http://localhost:4300';
+  }
+
+  try {
+    const parsed = new URL(rawValue);
+    return `http://${parsed.hostname}:4300`;
+  } catch {
+    // Fall through to test URL and default.
+  }
+
+  try {
+    const parsedTestUrl = new URL(String(testUrl || ''));
+    return `http://${parsedTestUrl.hostname}:4300`;
+  } catch {
+    return 'http://localhost:4300';
+  }
+}
+
 async function submitInterruptedTestSession(reason = 'interrupted') {
   if (isHandlingInterruptedSession) {
     return false;
@@ -123,7 +144,8 @@ async function submitInterruptedTestSession(reason = 'interrupted') {
     let shouldClearPendingSubmission = false;
 
     try {
-      const response = await fetch(`http://localhost:3000/api/tests/${effectiveSession.testId}/submit`, {
+      const apiBaseUrl = normalizeApiBaseUrl(effectiveSession.apiBaseUrl, effectiveSession.testUrl);
+      const response = await fetch(`${apiBaseUrl}/api/tests/${effectiveSession.testId}/submit`, {
         method: 'POST',
         headers,
         body: JSON.stringify(submissionPayload)

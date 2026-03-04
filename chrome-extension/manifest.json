@@ -4,14 +4,18 @@
   "version": "1.0",
   "description": "Tracks LeetCode submissions and sends data to server",
   "permissions": ["storage", "activeTab", "notifications", "tabs", "windows"],
-  "host_permissions": ["https://leetcode.com/*", "http://localhost:3000/*", "http://localhost:5173/*"],
+  "host_permissions": ["https://leetcode.com/*", "http://*/*"],
   "content_scripts": [
     {
       "matches": [
         "https://leetcode.com/problems/*",
         "https://leetcode.com/problems/*/submissions/*",
+        "http://*/test/*",
+        "https://*/test/*",
         "http://localhost:5173/*",
         "http://localhost:3000/*",
+        "http://localhost:3001/*",
+        "http://localhost:4300/*",
         "file://*/*test.html"
       ],
       "js": ["content.js"],

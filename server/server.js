@@ -6,9 +6,42 @@ const bcrypt = require('bcryptjs');
 const db = require('./db');
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 4300;
+const HOST = process.env.HOST || '0.0.0.0';
 const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production';
-const TEST_PAGE_BASE_URL = process.env.TEST_PAGE_BASE_URL || 'http://localhost:5173';
+const TEST_PAGE_BASE_URL = String(process.env.TEST_PAGE_BASE_URL || '').trim();
+const DEFAULT_TEST_PAGE_BASE_URL = 'http://localhost:5173';
+
+function stripTrailingSlash(value) {
+  return String(value || '').replace(/\/$/, '');
+}
+
+function getTestPageBaseUrl(req) {
+  if (TEST_PAGE_BASE_URL) {
+    return stripTrailingSlash(TEST_PAGE_BASE_URL);
+  }
+
+  const originHeader = stripTrailingSlash(req?.get('origin'));
+  if (originHeader) {
+    return originHeader;
+  }
+
+  const refererHeader = req?.get('referer');
+  if (refererHeader) {
+    try {
+      const refererUrl = new URL(refererHeader);
+      return stripTrailingSlash(refererUrl.origin);
+    } catch {
+      // Ignore invalid referer values and use fallback.
+    }
+  }
+
+  return DEFAULT_TEST_PAGE_BASE_URL;
+}
+
+function buildTestUrl(req, testId) {
+  return `${getTestPageBaseUrl(req)}/test/${testId}`;
+}
 
 // Middleware
 app.use(cors()); // Allow cross-origin requests from extension
@@ -359,6 +392,75 @@ app.put('/api/users/:id', authenticateToken, async (req, res) => {
   }
 });
 
+app.delete('/api/users/:id', authenticateToken, (req, res) => {
+  const userId = Number(req.params.id);
+
+  if (Number.isNaN(userId) || userId <= 0) {
+    return res.status(400).json({ error: 'Invalid user id' });
+  }
+
+  if (userId === req.user.id) {
+    return res.status(400).json({ error: 'You cannot delete your own account' });
+  }
+
+  db.get('SELECT id FROM users WHERE id = ?', [userId], (selectErr, existingUser) => {
+    if (selectErr) {
+      return res.status(500).json({ error: 'Database error while loading user' });
+    }
+
+    if (!existingUser) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    db.get('SELECT COUNT(*) AS total FROM tests WHERE created_by = ?', [userId], (testsErr, testsRow) => {
+      if (testsErr) {
+        return res.status(500).json({ error: 'Database error while checking user tests' });
+      }
+
+      const createdTestsCount = Number(testsRow?.total || 0);
+      if (createdTestsCount > 0) {
+        return res.status(400).json({
+          error: `Cannot delete user with ${createdTestsCount} created test(s). Delete or reassign those tests first.`
+        });
+      }
+
+      db.serialize(() => {
+        db.run('BEGIN TRANSACTION');
+
+        db.run(
+          'UPDATE submissions SET user_id = NULL WHERE user_id = ?',
+          [userId],
+          (updateSubmissionErr) => {
+            if (updateSubmissionErr) {
+              db.run('ROLLBACK');
+              return res.status(500).json({ error: 'Failed to detach user from submissions' });
+            }
+
+            db.run('DELETE FROM users WHERE id = ?', [userId], function(deleteErr) {
+              if (deleteErr) {
+                db.run('ROLLBACK');
+                return res.status(500).json({ error: 'Failed to delete user' });
+              }
+
+              db.run('COMMIT', (commitErr) => {
+                if (commitErr) {
+                  db.run('ROLLBACK');
+                  return res.status(500).json({ error: 'Failed to finalize user deletion' });
+                }
+
+                return res.json({
+                  message: 'User deleted successfully',
+                  deletedUserId: userId
+                });
+              });
+            });
+          }
+        );
+      });
+    });
+  });
+});
+
 function syncTestCodesTable() {
   const updateQuery = `
     UPDATE test_codes
@@ -387,13 +489,13 @@ function syncTestCodesTable() {
       )
   `;
 
-  db.run(updateQuery, [TEST_PAGE_BASE_URL], (updateErr) => {
+  db.run(updateQuery, [getTestPageBaseUrl()], (updateErr) => {
     if (updateErr) {
       console.error('❌ Error syncing existing test URLs:', updateErr.message);
       return;
     }
 
-    db.run(insertMissingQuery, [TEST_PAGE_BASE_URL], (insertErr) => {
+    db.run(insertMissingQuery, [getTestPageBaseUrl()], (insertErr) => {
       if (insertErr) {
         console.error('❌ Error inserting missing test codes:', insertErr.message);
       }
@@ -696,7 +798,7 @@ app.post('/api/tests', authenticateToken, (req, res) => {
         }
 
         const testId = this.lastID;
-        const testUrl = `${TEST_PAGE_BASE_URL}/test/${testId}`;
+        const testUrl = buildTestUrl(req, testId);
 
         db.run(
           `
@@ -836,7 +938,7 @@ app.put('/api/tests/:id', authenticateToken, (req, res) => {
               return res.status(500).json({ error: 'Failed to update test' });
             }
 
-            const testUrl = `${TEST_PAGE_BASE_URL}/test/${testId}`;
+            const testUrl = buildTestUrl(req, testId);
 
             db.run(
               `
@@ -914,7 +1016,7 @@ app.get('/api/tests', authenticateToken, (req, res) => {
         testCode: row.test_code,
         createdAt: row.created_at,
         createdBy: row.created_by,
-        testUrl: `${TEST_PAGE_BASE_URL}/test/${row.id}`
+        testUrl: buildTestUrl(req, row.id)
       }));
 
       res.json({ tests });
@@ -1273,7 +1375,7 @@ app.get('/test', (req, res) => {
 });
 
 // Start server
-const server = app.listen(PORT, () => {
+const server = app.listen(PORT, HOST, () => {
   return;
 });
 

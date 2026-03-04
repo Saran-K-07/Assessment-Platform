@@ -44,6 +44,27 @@ function setNavigationData(update) {
   });
 }
 
+function normalizeApiBaseUrl(apiBaseUrl, testUrl) {
+  const rawValue = String(apiBaseUrl || '').trim();
+  if (rawValue === 'http://localhost:3000' || rawValue === 'http://localhost:3001') {
+    return 'http://localhost:4300';
+  }
+
+  try {
+    const parsed = new URL(rawValue);
+    return `http://${parsed.hostname}:4300`;
+  } catch {
+    // Fall through to test URL and default.
+  }
+
+  try {
+    const parsedTestUrl = new URL(String(testUrl || ''));
+    return `http://${parsedTestUrl.hostname}:4300`;
+  } catch {
+    return 'http://localhost:4300';
+  }
+}
+
 let isMcqPersistenceListenerAttached = false;
 
 function getCurrentMcqInputName(questionIndex) {
@@ -557,30 +578,60 @@ function createNavigationOverlay(navigationData) {
   overlay.style.left = '0';
   overlay.style.right = '0';
   overlay.style.width = '100%';
-  overlay.style.background = '#111827';
+  overlay.style.background = 'linear-gradient(135deg, #4f46e5 0%, #4338ca 100%)';
   overlay.style.color = '#ffffff';
-  overlay.style.padding = '10px 16px';
+  overlay.style.padding = '12px 20px';
   overlay.style.boxSizing = 'border-box';
-  overlay.style.borderBottom = '1px solid #1f2937';
-  overlay.style.boxShadow = '0 2px 10px rgba(0,0,0,0.2)';
+  overlay.style.boxShadow = '0 4px 12px rgba(79, 70, 229, 0.3)';
   overlay.style.zIndex = '2147483647';
-  overlay.style.fontFamily = 'Arial, sans-serif';
-  overlay.style.fontSize = '13px';
+  overlay.style.fontFamily = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+  overlay.style.fontSize = '14px';
 
   overlay.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:40px;">
-      <div style="display:flex;flex-direction:column;justify-content:center;min-width:220px;max-width:36%;">
-        <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#d1d5db;">${userEmail}</div>
-        <div style="color:#93c5fd;font-weight:600;">${questionText}</div>
+    <style>
+      #test-navigation-overlay button {
+        padding: 8px 16px;
+        font-size: 13px;
+        font-weight: 500;
+        font-family: inherit;
+        border: none;
+        border-radius: 6px;
+        cursor: pointer;
+        transition: all 0.15s ease;
+        background: rgba(255, 255, 255, 0.15);
+        color: white;
+        backdrop-filter: blur(4px);
+      }
+      #test-navigation-overlay button:hover {
+        background: rgba(255, 255, 255, 0.25);
+        transform: translateY(-1px);
+      }
+      #test-navigation-overlay button:active {
+        transform: translateY(0);
+      }
+      #test-nav-end {
+        background: rgba(239, 68, 68, 0.9) !important;
+      }
+      #test-nav-end:hover {
+        background: rgba(220, 38, 38, 1) !important;
+      }
+    </style>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;">
+      <div style="display:flex;flex-direction:column;justify-content:center;min-width:200px;max-width:32%;">
+        <div style="font-size:12px;opacity:0.85;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${userEmail}</div>
+        <div style="font-size:15px;font-weight:600;color:#ffffff;">${questionText}</div>
       </div>
-      <div style="display:flex;align-items:center;justify-content:center;gap:8px;flex:1;">
-        <button id="test-nav-prev" style="padding:6px 10px;cursor:pointer;">Previous</button>
-        <button id="test-nav-open" style="padding:6px 10px;cursor:pointer;">Open Current</button>
-        <button id="test-nav-next" style="padding:6px 10px;cursor:pointer;">Next</button>
+      <div style="display:flex;align-items:center;justify-content:center;gap:10px;flex:1;">
+        <button id="test-nav-prev">← Previous</button>
+        <button id="test-nav-open">Open Question</button>
+        <button id="test-nav-next">Next →</button>
       </div>
-      <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:170px;max-width:30%;">
-        <span id="test-nav-timer" style="font-weight:700;color:#fbbf24;">--:--</span>
-        <button id="test-nav-end" style="padding:6px 10px;cursor:pointer;">End</button>
+      <div style="display:flex;align-items:center;justify-content:flex-end;gap:12px;min-width:180px;max-width:28%;">
+        <div style="display:flex;flex-direction:column;align-items:flex-end;">
+          <span style="font-size:11px;opacity:0.8;">Time Remaining</span>
+          <span id="test-nav-timer" style="font-size:18px;font-weight:700;color:#fef3c7;">--:--</span>
+        </div>
+        <button id="test-nav-end">End Test</button>
       </div>
     </div>
   `;
@@ -769,7 +820,9 @@ function submitTest() {
         headers.Authorization = `Bearer ${token}`;
       }
 
-      fetch(`http://localhost:3000/api/tests/${navigationData.testId}/submit`, {
+      const apiBaseUrl = normalizeApiBaseUrl(navigationData.apiBaseUrl, navigationData.testUrl);
+
+      fetch(`${apiBaseUrl}/api/tests/${navigationData.testId}/submit`, {
         method: 'POST',
         headers,
         body: JSON.stringify({

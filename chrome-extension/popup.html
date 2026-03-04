@@ -1,88 +1,275 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <title>LeetCode Tracker</title>
+  <title>IAmNeo Assessment</title>
   <style>
-    body { 
-      font-family: Arial, sans-serif; 
-      margin: 10px; 
-      width: 350px;
-      min-height: 400px;
+    :root {
+      --color-primary-50: #eef2ff;
+      --color-primary-100: #e0e7ff;
+      --color-primary-500: #6366f1;
+      --color-primary-600: #4f46e5;
+      --color-primary-700: #4338ca;
+      --color-neutral-50: #f8fafc;
+      --color-neutral-100: #f1f5f9;
+      --color-neutral-200: #e2e8f0;
+      --color-neutral-300: #cbd5e1;
+      --color-neutral-400: #94a3b8;
+      --color-neutral-500: #64748b;
+      --color-neutral-600: #475569;
+      --color-neutral-800: #1e293b;
+      --color-neutral-900: #0f172a;
+      --color-error-50: #fef2f2;
+      --color-error-500: #ef4444;
+      --color-error-600: #dc2626;
+      --color-success-500: #22c55e;
+      --color-success-600: #16a34a;
+      --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
     }
-    .login-section { 
-      border: 1px solid #ccc; 
-      padding: 15px; 
-      margin-bottom: 15px;
-      border-radius: 5px;
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
     }
-    .login-section h2 { 
-      margin-top: 0; 
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: linear-gradient(135deg, var(--color-primary-50) 0%, var(--color-neutral-100) 100%);
+      width: 380px;
+      min-height: 420px;
+      padding: 20px;
+    }
+
+    .popup-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+
+    .popup-logo {
+      width: 40px;
+      height: 40px;
+      background: linear-gradient(135deg, var(--color-primary-500), var(--color-primary-700));
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      font-weight: 700;
       font-size: 16px;
     }
-    .form-group { 
-      margin-bottom: 8px; 
+
+    .popup-brand {
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--color-neutral-900);
     }
-    label { 
-      display: inline-block; 
-      width: 80px; 
+
+    .popup-subtitle {
       font-size: 12px;
+      color: var(--color-neutral-500);
     }
-    input { 
-      width: 200px; 
-      padding: 4px;
-      font-size: 12px;
+
+    .login-section {
+      background: white;
+      padding: 24px;
+      border-radius: 12px;
+      box-shadow: var(--shadow-md);
     }
-    button { 
-      margin-left: 85px; 
-      padding: 5px 10px;
-      font-size: 12px;
+
+    .login-section h2 {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--color-neutral-800);
+      margin-bottom: 16px;
+    }
+
+    .form-group {
+      margin-bottom: 16px;
+    }
+
+    .form-group label {
+      display: block;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--color-neutral-700);
+      margin-bottom: 6px;
+    }
+
+    input {
+      width: 100%;
+      padding: 10px 14px;
+      font-size: 14px;
+      border: 1px solid var(--color-neutral-200);
+      border-radius: 8px;
+      transition: all 0.15s ease;
+      background: white;
+    }
+
+    input:hover {
+      border-color: var(--color-neutral-300);
+    }
+
+    input:focus {
+      outline: none;
+      border-color: var(--color-primary-500);
+      box-shadow: 0 0 0 3px var(--color-primary-100);
+    }
+
+    input::placeholder {
+      color: var(--color-neutral-400);
+    }
+
+    button {
+      width: 100%;
+      padding: 10px 16px;
+      font-size: 14px;
+      font-weight: 500;
+      border: none;
+      border-radius: 8px;
       cursor: pointer;
+      transition: all 0.15s ease;
     }
-    .status { 
-      margin-top: 8px; 
-      font-size: 11px;
-      color: green; 
+
+    .btn-primary {
+      background: var(--color-primary-600);
+      color: white;
     }
-    .error { 
-      color: red; 
+
+    .btn-primary:hover {
+      background: var(--color-primary-700);
     }
-    .hidden { 
-      display: none; 
+
+    .btn-secondary {
+      background: white;
+      color: var(--color-neutral-600);
+      border: 1px solid var(--color-neutral-200);
+      margin-top: 12px;
     }
+
+    .btn-secondary:hover {
+      background: var(--color-neutral-50);
+      border-color: var(--color-neutral-300);
+    }
+
+    .btn-danger {
+      background: var(--color-error-50);
+      color: var(--color-error-600);
+      border: 1px solid transparent;
+      margin-top: 16px;
+    }
+
+    .btn-danger:hover {
+      background: var(--color-error-500);
+      color: white;
+    }
+
+    .status {
+      margin-top: 12px;
+      padding: 10px 14px;
+      font-size: 13px;
+      border-radius: 8px;
+      text-align: center;
+    }
+
+    .status.success {
+      background: #f0fdf4;
+      color: var(--color-success-600);
+      border: 1px solid #dcfce7;
+    }
+
+    .status.error {
+      background: var(--color-error-50);
+      color: var(--color-error-600);
+      border: 1px solid #fee2e2;
+    }
+
+    .hidden {
+      display: none;
+    }
+
     .user-info {
-      background: #f0f0f0;
-      padding: 8px;
-      border-radius: 3px;
-      margin-bottom: 10px;
+      background: var(--color-primary-50);
+      padding: 14px;
+      border-radius: 10px;
+      margin-bottom: 20px;
+      border: 1px solid var(--color-primary-100);
+    }
+
+    .user-info-label {
       font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--color-neutral-500);
+      margin-bottom: 4px;
+    }
+
+    .user-info-email {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--color-neutral-800);
+    }
+
+    .test-section {
+      background: white;
+      padding: 20px;
+      border-radius: 12px;
+      box-shadow: var(--shadow-md);
+    }
+
+    .test-section h3 {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--color-neutral-800);
+      margin-bottom: 12px;
+    }
+
+    #testResult {
+      margin-top: 12px;
     }
   </style>
 </head>
 <body>
+  <header class="popup-header">
+    <div class="popup-logo">IA</div>
+    <div>
+      <div class="popup-brand">IAmNeo</div>
+      <div class="popup-subtitle">Assessment Extension</div>
+    </div>
+  </header>
+
   <div id="loginSection" class="login-section">
-    <h2>Login</h2>
+    <h2>Sign in to your account</h2>
     <div class="form-group">
-      <label for="email">Email:</label>
-      <input type="email" id="email" required>
+      <label for="email">Email</label>
+      <input type="email" id="email" placeholder="your@email.com" required>
     </div>
     <div class="form-group">
-      <label for="password">Password:</label>
-      <input type="password" id="password" required>
+      <label for="password">Password</label>
+      <input type="password" id="password" placeholder="Enter your password" required>
     </div>
-    <button id="loginBtn">Login</button>
+    <button id="loginBtn" class="btn-primary">Sign In</button>
     <div id="authStatus"></div>
   </div>
 
   <div id="optionsSection" class="hidden">
-    <div id="userInfo" class="user-info"></div>
+    <div id="userInfo" class="user-info">
+      <div class="user-info-label">Signed in as</div>
+      <div class="user-info-email" id="userEmail"></div>
+    </div>
     
-    <label for="testCode">Test Code:</label>
-    <input type="text" id="testCode" placeholder="Enter test code">
-    <button id="submitTestCode">Submit</button>
+    <div class="test-section">
+      <h3>Start a Test</h3>
+      <div class="form-group">
+        <label for="testCode">Test Code</label>
+        <input type="text" id="testCode" placeholder="Enter test code">
+      </div>
+      <button id="submitTestCode" class="btn-primary">Start Test</button>
+      <div id="testResult"></div>
+    </div>
     
-    <div id="testResult"></div>
-    
-    <button id="logoutBtn">Logout</button>
+    <button id="logoutBtn" class="btn-danger">Sign Out</button>
   </div>
   
   <script src="popup.js"></script>

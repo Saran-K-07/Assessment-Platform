@@ -35,7 +35,13 @@ For development with auto-restart:
 npm run dev
 ```
 
-The server will run on `http://localhost:3000` by default.
+The server runs on `0.0.0.0:3000` by default, so other devices on your local network can access it via your laptop IP (for example `http://192.168.1.10:3000`).
+
+Optional environment variables:
+
+- `HOST` (default: `0.0.0.0`)
+- `PORT` (default: `3000`)
+- `TEST_PAGE_BASE_URL` (recommended for LAN, example: `http://192.168.1.10:5173`)
 
 ## API Endpoints
 
@@ -106,9 +112,9 @@ Persistent data is stored in SQLite at `server/data.db`.
 
 Extension flow uses backend endpoints:
 
-- `POST http://localhost:3000/api/test`
-- `GET  http://localhost:3000/api/tests/:id`
-- `POST http://localhost:3000/api/tests/:id/submit`
+- `POST http://<laptop-ip>:3000/api/test`
+- `GET  http://<laptop-ip>:3000/api/tests/:id`
+- `POST http://<laptop-ip>:3000/api/tests/:id/submit`
 
 ## Development
 

@@ -47,7 +47,7 @@ npm install
 npm start
 ```
 
-Server runs on http://localhost:3000
+Server runs on `http://<laptop-ip>:3000` (also available on `http://localhost:3000` locally)
 
 ### Frontend
 
@@ -57,7 +57,7 @@ npm install
 npm run dev
 ```
 
-Frontend runs on http://localhost:5173 (proxies to backend)
+Frontend runs on `http://<laptop-ip>:5173` (proxies to backend)
 
 ## Login
 
@@ -95,7 +95,7 @@ npm install
 npm start
 ```
 
-The server will run on `http://localhost:3000`.
+The server will run on `http://<laptop-ip>:3000` (LAN) and `http://localhost:3000` (local).
 
 ### 2. Load the Chrome Extension
 
