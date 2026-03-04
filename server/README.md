@@ -72,6 +72,9 @@ Resolve test code to test URL (requires JWT).
 ### POST /api/tests/:id/submit
 Store end-of-test answers into SQLite as a single combined submission row (MCQ + LeetCode).
 
+### GET /api/extension/download
+Downloads the latest Chrome extension as a ZIP file.
+
 Request shape:
 ```json
 {
@@ -115,6 +118,7 @@ Extension flow uses backend endpoints:
 - `POST http://<laptop-ip>:3000/api/test`
 - `GET  http://<laptop-ip>:3000/api/tests/:id`
 - `POST http://<laptop-ip>:3000/api/tests/:id/submit`
+- `GET  http://<laptop-ip>:3000/api/extension/download`
 
 ## Development
 

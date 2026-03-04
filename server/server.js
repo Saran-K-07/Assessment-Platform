@@ -1,8 +1,10 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const fs = require('fs');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const archiver = require('archiver');
 const db = require('./db');
 
 const app = express();
@@ -1367,6 +1369,30 @@ app.post('/api/test', authenticateToken, (req, res) => {
     console.error('❌ Error processing test code:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
+});
+
+app.get('/api/extension/download', (req, res) => {
+  const extensionPath = path.join(__dirname, '../chrome-extension');
+
+  if (!fs.existsSync(extensionPath)) {
+    return res.status(404).json({ error: 'Extension directory not found' });
+  }
+
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', 'attachment; filename="iamneo-chrome-extension.zip"');
+
+  const archive = archiver('zip', { zlib: { level: 9 } });
+
+  archive.on('error', () => {
+    if (!res.headersSent) {
+      return res.status(500).json({ error: 'Failed to create extension archive' });
+    }
+    return res.end();
+  });
+
+  archive.directory(extensionPath, false);
+  archive.pipe(res);
+  archive.finalize();
 });
 
 // Serve test page
