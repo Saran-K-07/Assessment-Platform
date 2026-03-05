@@ -35,6 +35,15 @@ Based on the LeetCode Tracker Extension's approach:
 4. Click "Load unpacked" and select the `chrome-extension` folder
 5. The extension is now installed
 
+## Configuration
+
+Update `chrome-extension/config.js` to change extension network settings without editing runtime scripts.
+
+- `serverIp`: backend/frontend host IP used by extension
+- `apiPort`: backend API port
+- `legacyApiPorts`: legacy backend ports redirected to `apiPort`
+- `frontendPort`: frontend/test page port reference
+
 ## Testing the Extension
 
 ### Test Page
@@ -129,9 +138,9 @@ At end-of-test, the extension sends a payload like:
 
 For local development backend:
 
-- `POST http://localhost:3000/api/test`
-- `GET  http://localhost:3000/api/tests/:id`
-- `POST http://localhost:3000/api/tests/:id/submit`
+- `POST http://192.168.1.15:3000/api/test`
+- `GET  http://192.168.1.15:3000/api/tests/:id`
+- `POST http://192.168.1.15:3000/api/tests/:id/submit`
 
 ## Test Configuration Behavior
 

@@ -1,7 +1,11 @@
 // popup.js
 document.addEventListener('DOMContentLoaded', () => {
-  const DEFAULT_API_BASE_URL = 'http://localhost:4300';
-  const LEGACY_API_BASE_URLS = new Set(['http://localhost:3000', 'http://localhost:3001']);
+  const extensionConfig = globalThis.IAMNEO_EXTENSION_CONFIG || {};
+  const SERVER_IP = String(extensionConfig.serverIp || '192.168.1.15');
+  const API_PORT = Number(extensionConfig.apiPort || 4300);
+  const LEGACY_API_PORTS = (extensionConfig.legacyApiPorts || [3000, 3001]).map((port) => Number(port));
+  const DEFAULT_API_BASE_URL = `http://${SERVER_IP}:${API_PORT}`;
+  const LEGACY_API_BASE_URLS = new Set(LEGACY_API_PORTS.map((port) => `http://${SERVER_IP}:${port}`));
 
   const loginSection = document.getElementById('loginSection');
   const optionsSection = document.getElementById('optionsSection');
@@ -20,7 +24,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return false;
     }
 
-    if (hostName === 'localhost' || hostName === '127.0.0.1') {
+    if (hostName === SERVER_IP || hostName === '127.0.0.1') {
       return true;
     }
 
@@ -52,7 +56,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return DEFAULT_API_BASE_URL;
       }
 
-      return `http://${hostName}:4300`;
+      return `http://${hostName}:${API_PORT}`;
     } catch {
       return DEFAULT_API_BASE_URL;
     }
@@ -78,7 +82,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return '';
       }
 
-      return `http://${parsed.hostname}:4300`;
+      return `http://${parsed.hostname}:${API_PORT}`;
     } catch {
       return '';
     }
@@ -87,7 +91,16 @@ document.addEventListener('DOMContentLoaded', () => {
   function resolveApiBaseUrl() {
     return new Promise((resolve) => {
       chrome.storage.local.get(['apiBaseUrl', 'testNavigationData'], (storedResult) => {
+        const fromTestUrl = getApiBaseFromUrl(storedResult?.testNavigationData?.testUrl || '');
         const normalizedStoredValue = normalizeApiBaseUrl(storedResult.apiBaseUrl);
+
+        if (fromTestUrl && normalizedStoredValue && fromTestUrl !== normalizedStoredValue) {
+          chrome.storage.local.set({ apiBaseUrl: fromTestUrl }, () => {
+            resolve(fromTestUrl);
+          });
+          return;
+        }
+
         if (normalizedStoredValue) {
           if (normalizedStoredValue !== storedResult.apiBaseUrl) {
             chrome.storage.local.set({ apiBaseUrl: normalizedStoredValue }, () => {
@@ -100,7 +113,6 @@ document.addEventListener('DOMContentLoaded', () => {
           return;
         }
 
-        const fromTestUrl = getApiBaseFromUrl(storedResult?.testNavigationData?.testUrl || '');
         if (fromTestUrl) {
           chrome.storage.local.set({ apiBaseUrl: fromTestUrl }, () => {
             resolve(fromTestUrl);
@@ -203,6 +215,19 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function normalizeTestUrlHost(url) {
+    try {
+      const parsedUrl = new URL(url);
+      if (parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1') {
+        parsedUrl.hostname = SERVER_IP;
+      }
+
+      return parsedUrl.toString();
+    } catch {
+      return String(url || '').replace(/(https?:\/\/)(localhost|127\.0\.0\.1)/i, `$1${SERVER_IP}`);
+    }
+  }
+
   // Login function
   async function login(email, password) {
     try {
@@ -262,8 +287,9 @@ document.addEventListener('DOMContentLoaded', () => {
       const data = await response.json();
 
       if (response.ok) {
-        const extensionTestUrl = withExtensionAccessMarker(data.testUrl);
-        const testIdMatch = data.testUrl && data.testUrl.match(/\/test\/(\d+)/);
+        const normalizedTestUrl = normalizeTestUrlHost(data.testUrl);
+        const extensionTestUrl = withExtensionAccessMarker(normalizedTestUrl);
+        const testIdMatch = normalizedTestUrl && normalizedTestUrl.match(/\/test\/(\d+)/);
         const testId = testIdMatch ? Number(testIdMatch[1]) : null;
 
         if (testId) {

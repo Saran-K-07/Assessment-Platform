@@ -35,13 +35,20 @@ For development with auto-restart:
 npm run dev
 ```
 
-The server runs on `0.0.0.0:3000` by default, so other devices on your local network can access it via your laptop IP (for example `http://192.168.1.10:3000`).
+The server reads default network settings from the workspace `config.json` file.
 
-Optional environment variables:
+Default values in `config.json`:
 
-- `HOST` (default: `0.0.0.0`)
-- `PORT` (default: `3000`)
-- `TEST_PAGE_BASE_URL` (recommended for LAN, example: `http://192.168.1.10:5173`)
+- `server.host`: `0.0.0.0`
+- `server.port`: `4300`
+- `server.ip`: LAN IP used to generate test URLs (for example `192.168.1.15`)
+- `server.testPage.port`: frontend test page port (default `5173`)
+
+Optional environment variable overrides:
+
+- `HOST` (overrides `config.json`)
+- `PORT` (overrides `config.json`)
+- `TEST_PAGE_BASE_URL` (overrides generated test page URL)
 
 ## API Endpoints
 

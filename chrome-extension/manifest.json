@@ -12,13 +12,9 @@
         "https://leetcode.com/problems/*/submissions/*",
         "http://*/test/*",
         "https://*/test/*",
-        "http://localhost:5173/*",
-        "http://localhost:3000/*",
-        "http://localhost:3001/*",
-        "http://localhost:4300/*",
         "file://*/*test.html"
       ],
-      "js": ["content.js"],
+      "js": ["config.js", "content.js"],
       "run_at": "document_end"
     }
   ],

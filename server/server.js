@@ -7,12 +7,42 @@ const bcrypt = require('bcryptjs');
 const archiver = require('archiver');
 const db = require('./db');
 
+function readConfigFile() {
+  const configPath = path.resolve(__dirname, '..', 'config.json');
+
+  try {
+    const rawConfig = fs.readFileSync(configPath, 'utf8');
+    return JSON.parse(rawConfig);
+  } catch {
+    return {};
+  }
+}
+
+function normalizePort(value, fallbackPort) {
+  const parsed = Number(value);
+  if (Number.isInteger(parsed) && parsed > 0) {
+    return parsed;
+  }
+
+  return fallbackPort;
+}
+
+const workspaceConfig = readConfigFile();
+const serverConfig = workspaceConfig.server || {};
+const frontendConfig = workspaceConfig.frontend || {};
+
+const configuredServerIp = String(serverConfig.ip || '127.0.0.1').trim() || '127.0.0.1';
+const configuredServerHost = String(serverConfig.host || '0.0.0.0').trim() || '0.0.0.0';
+const configuredServerPort = normalizePort(serverConfig.port, 4300);
+const configuredTestPageProtocol = String(serverConfig.testPage?.protocol || 'http').trim() || 'http';
+const configuredTestPagePort = normalizePort(serverConfig.testPage?.port || frontendConfig.port, 5173);
+
 const app = express();
-const PORT = process.env.PORT || 4300;
-const HOST = process.env.HOST || '0.0.0.0';
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production';
+const PORT = normalizePort(process.env.PORT, configuredServerPort);
+const HOST = String(process.env.HOST || configuredServerHost).trim() || configuredServerHost;
+const JWT_SECRET = process.env.JWT_SECRET || serverConfig.jwtSecret || 'your-secret-key-change-in-production';
 const TEST_PAGE_BASE_URL = String(process.env.TEST_PAGE_BASE_URL || '').trim();
-const DEFAULT_TEST_PAGE_BASE_URL = 'http://localhost:5173';
+const DEFAULT_TEST_PAGE_BASE_URL = `${configuredTestPageProtocol}://${configuredServerIp}:${configuredTestPagePort}`;
 
 function stripTrailingSlash(value) {
   return String(value || '').replace(/\/$/, '');
@@ -1104,13 +1134,15 @@ app.get('/api/tests/:id/submissions', authenticateToken, (req, res) => {
       db.all(
         `
           SELECT
-            id,
-            user_id,
-            answer,
-            submitted_at
+            submissions.id,
+            submissions.user_id,
+            submissions.answer,
+            submissions.submitted_at,
+            users.email AS user_email
           FROM submissions
+          LEFT JOIN users ON users.id = submissions.user_id
           WHERE test_id = ?
-          ORDER BY submitted_at DESC, id DESC
+          ORDER BY submissions.submitted_at DESC, submissions.id DESC
         `,
         [testId],
         (submissionErr, rows) => {
@@ -1118,16 +1150,28 @@ app.get('/api/tests/:id/submissions', authenticateToken, (req, res) => {
             return res.status(500).json({ error: 'Database error while loading submissions' });
           }
 
+          const attemptsPerParticipant = new Map();
+
           const submissions = (rows || []).map((row) => {
             const parsedAnswer = safeParseJson(row.answer, {});
             const scoredResult = buildSubmissionScoredResult(testRow, parsedAnswer);
+            const participantEmail = parsedAnswer?.submittedByEmail || row.user_email || null;
+            const participantKey = row.user_id
+              ? `user:${row.user_id}`
+              : participantEmail
+                ? `email:${participantEmail}`
+                : 'anonymous';
+            const usedAttemptCount = (attemptsPerParticipant.get(participantKey) || 0) + 1;
+            attemptsPerParticipant.set(participantKey, usedAttemptCount);
 
             return {
               id: row.id,
               userId: row.user_id,
               submittedAt: row.submitted_at,
               type: parsedAnswer?.type || 'combined',
-              submittedByEmail: parsedAnswer?.submittedByEmail || null,
+              submittedByEmail: participantEmail,
+              participantKey,
+              attemptNumber: usedAttemptCount,
               startedAt: parsedAnswer?.startedAt || null,
               rawAnswers: parsedAnswer?.answers || {},
               scoredResult
@@ -1284,6 +1328,13 @@ app.post('/api/tests/:id/submit', (req, res) => {
         ? [testId, `%\"submittedByEmail\":\"${submittedByEmail}\"%`]
         : [testId];
 
+    const latestSubmissionQuery = authenticatedUserId
+      ? 'SELECT id FROM submissions WHERE test_id = ? AND user_id = ? ORDER BY submitted_at DESC, id DESC LIMIT 1'
+      : submittedByEmail
+        ? "SELECT id FROM submissions WHERE test_id = ? AND answer LIKE ? ORDER BY submitted_at DESC, id DESC LIMIT 1"
+        : 'SELECT id FROM submissions WHERE test_id = ? AND user_id IS NULL ORDER BY submitted_at DESC, id DESC LIMIT 1';
+    const latestSubmissionParams = countParams;
+
     db.get(countQuery, countParams, (countErr, countRow) => {
       if (countErr) {
         return res.status(500).json({ error: 'Failed to validate submission attempts' });
@@ -1291,9 +1342,50 @@ app.post('/api/tests/:id/submit', (req, res) => {
 
       const usedAttempts = Number(countRow?.total || 0);
       if (usedAttempts >= allowedAttemptCount) {
-        return res.status(400).json({
-          error: `Maximum attempt limit reached (${allowedAttemptCount})`
+        db.get(latestSubmissionQuery, latestSubmissionParams, (latestErr, latestRow) => {
+          if (latestErr) {
+            return res.status(500).json({ error: 'Failed to locate previous submission for reattempt' });
+          }
+
+          if (!latestRow?.id) {
+            return res.status(400).json({
+              error: `Maximum attempt limit reached (${allowedAttemptCount})`
+            });
+          }
+
+          db.run(
+            `
+              UPDATE submissions
+              SET
+                answer = ?,
+                is_correct = ?,
+                submitted_at = ?
+              WHERE id = ?
+            `,
+            [
+              singleRowToInsert.answer,
+              singleRowToInsert.isCorrect,
+              singleRowToInsert.submittedAt,
+              latestRow.id
+            ],
+            function(updateErr) {
+              if (updateErr) {
+                return res.status(500).json({ error: 'Failed to replace previous test submission' });
+              }
+
+              return res.status(200).json({
+                success: true,
+                message: 'Test submission updated successfully',
+                replacedExistingSubmission: true,
+                storedRows: 1,
+                attemptsUsed: allowedAttemptCount,
+                attemptsAllowed: allowedAttemptCount
+              });
+            }
+          );
         });
+
+        return;
       }
 
       const insertQuery = `

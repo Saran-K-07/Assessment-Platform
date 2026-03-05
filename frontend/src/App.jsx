@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 
+const serverApiPort = Number(__IAMNEO_SERVER_API_PORT__ || 4300)
+
 const protectedRoutes = ['/dashboard', '/test/add', '/test/manage', '/user/add', '/user/manage']
 const publicStandaloneRoutes = ['/download']
 
@@ -629,8 +631,8 @@ function App() {
                     className={`submission-list-item ${selectedSubmissionId === submission.id ? 'active-submission' : ''}`}
                     onClick={() => setSelectedSubmissionId(submission.id)}
                   >
-                    <strong>Attempt {managedSubmissions.length - index}</strong>
-                    <span>{submission.submittedByEmail || 'Unknown user'}</span>
+                    <strong>Attempt {submission.attemptNumber || index + 1}</strong>
+                    <span>{submission.submittedByEmail || (submission.userId ? `User #${submission.userId}` : 'Unknown user')}</span>
                     <span>{formatDateValue(submission.submittedAt)}</span>
                     <span>
                       Score: {submission.scoredResult?.totalScore ?? 0} / {submission.scoredResult?.maxScore ?? 0}
@@ -642,7 +644,8 @@ function App() {
               {selectedSubmission ? (
                 <article className="submission-details-card">
                   <h4>Submission Details</h4>
-                  <p>Submitted by: {selectedSubmission.submittedByEmail || 'Unknown user'}</p>
+                  <p>Submitted by: {selectedSubmission.submittedByEmail || (selectedSubmission.userId ? `User #${selectedSubmission.userId}` : 'Unknown user')}</p>
+                  <p>Attempt: {selectedSubmission.attemptNumber || 1}</p>
                   <p>Started at: {formatDateValue(selectedSubmission.startedAt)}</p>
                   <p>Submitted at: {formatDateValue(selectedSubmission.submittedAt)}</p>
                   <p>
@@ -1665,7 +1668,7 @@ function App() {
         {(() => {
           const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:'
           const hostName = window.location.hostname
-          const directDownloadUrl = `${protocol}//${hostName}:4300/api/extension/download`
+          const directDownloadUrl = `${protocol}//${hostName}:${serverApiPort}/api/extension/download`
 
           return (
             <p>

@@ -1,5 +1,10 @@
 // content.js - Content script for extracting LeetCode submission data
 
+const extensionConfig = globalThis.IAMNEO_EXTENSION_CONFIG || {};
+const SERVER_IP = String(extensionConfig.serverIp || '192.168.1.15');
+const API_PORT = Number(extensionConfig.apiPort || 4300);
+const LEGACY_API_PORTS = new Set((extensionConfig.legacyApiPorts || [3000, 3001]).map((port) => Number(port)));
+
 function normalizeLeetcodeUrls(questions) {
   return (questions || [])
     .map((question) => (question && question.url ? question.url.trim() : ''))
@@ -45,23 +50,39 @@ function setNavigationData(update) {
 }
 
 function normalizeApiBaseUrl(apiBaseUrl, testUrl) {
-  const rawValue = String(apiBaseUrl || '').trim();
-  if (rawValue === 'http://localhost:3000' || rawValue === 'http://localhost:3001') {
-    return 'http://localhost:4300';
-  }
+  function mapHost(hostName) {
+    if (hostName === 'localhost' || hostName === '127.0.0.1') {
+      return SERVER_IP;
+    }
 
-  try {
-    const parsed = new URL(rawValue);
-    return `http://${parsed.hostname}:4300`;
-  } catch {
-    // Fall through to test URL and default.
+    return hostName;
   }
 
   try {
     const parsedTestUrl = new URL(String(testUrl || ''));
-    return `http://${parsedTestUrl.hostname}:4300`;
+    const mappedHost = mapHost(parsedTestUrl.hostname);
+    if (mappedHost) {
+      return `http://${mappedHost}:${API_PORT}`;
+    }
   } catch {
-    return 'http://localhost:4300';
+    // Continue with API base URL normalization.
+  }
+
+  const rawValue = String(apiBaseUrl || '').trim();
+  try {
+    const parsedRawValue = new URL(rawValue);
+    if (parsedRawValue.hostname === SERVER_IP && LEGACY_API_PORTS.has(Number(parsedRawValue.port))) {
+      return `http://${SERVER_IP}:${API_PORT}`;
+    }
+  } catch {
+    // Continue with default normalization path.
+  }
+
+  try {
+    const parsed = new URL(rawValue);
+    return `http://${mapHost(parsed.hostname)}:${API_PORT}`;
+  } catch {
+    return `http://${SERVER_IP}:${API_PORT}`;
   }
 }
 
