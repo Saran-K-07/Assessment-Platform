@@ -5,6 +5,7 @@ Node.js + Express backend for test management and end-of-test submission storage
 ## Features
 
 - JWT authentication (register/login/me)
+- IAM authorization based on `role` and `group_name`
 - Test creation and retrieval APIs
 - Test code resolver for extension flow
 - End-of-test submission endpoint that stores one combined row per test submission in `data.db`
@@ -49,8 +50,17 @@ Optional environment variable overrides:
 - `HOST` (overrides `config.json`)
 - `PORT` (overrides `config.json`)
 - `TEST_PAGE_BASE_URL` (overrides generated test page URL)
+- `ENTERPRISE_EXTENSION_APP_ID` (required for enterprise update XML)
+- `PUBLIC_BASE_URL` (recommended for enterprise update XML behind proxy/load balancer)
 
 ## API Endpoints
+
+## IAM Access Rules
+
+- `group_name = sudoer` can access admin + teacher protected routes
+- `role = admin` can manage users and all tests
+- `role = teacher` can create/update/delete/list their own tests and view submissions for their own tests
+- `role = student` can use authenticated participant flows but cannot access user-management or test-management APIs
 
 ### POST /api/auth/register
 Register a new user.
@@ -62,16 +72,19 @@ Login and receive JWT.
 Get current user info (requires JWT).
 
 ### POST /api/tests
-Create a test (requires JWT).
+Create a test (requires JWT + `teacher/admin` role or `sudoer` group).
 
 ### GET /api/tests
-List tests created by current user (requires JWT).
+List tests (requires JWT + `teacher/admin` role or `sudoer` group).
+
+- Teachers: only their own tests
+- Admin/Sudoer: all tests
 
 ### GET /api/tests/:id
 Get full test details.
 
 ### DELETE /api/tests/:id
-Delete a test (requires JWT and ownership).
+Delete a test (requires JWT + `teacher/admin` role or `sudoer` group, plus ownership for teacher).
 
 ### POST /api/test
 Resolve test code to test URL (requires JWT).
@@ -79,8 +92,21 @@ Resolve test code to test URL (requires JWT).
 ### POST /api/tests/:id/submit
 Store end-of-test answers into SQLite as a single combined submission row (MCQ + LeetCode).
 
-### GET /api/extension/download
-Downloads the latest Chrome extension as a ZIP file.
+### GET /download
+Downloads the existing `chrome-extension.crx` from workspace root.
+
+Alias: `GET /api/extension/download`
+
+### GET /enterprise/extension-updates.xml
+Returns Chrome enterprise update manifest XML (`gupdate`) that points to `/download`.
+
+Alias: `GET /api/extension/enterprise-updates.xml`
+
+Requirements:
+
+- `ENTERPRISE_EXTENSION_APP_ID` must be set to your extension ID
+- `chrome-extension.crx` must exist in workspace root
+- Production should use HTTPS URLs
 
 Request shape:
 ```json
@@ -125,7 +151,8 @@ Extension flow uses backend endpoints:
 - `POST http://<laptop-ip>:3000/api/test`
 - `GET  http://<laptop-ip>:3000/api/tests/:id`
 - `POST http://<laptop-ip>:3000/api/tests/:id/submit`
-- `GET  http://<laptop-ip>:3000/api/extension/download`
+- `GET  http://<laptop-ip>:3000/download`
+- `GET  http://<laptop-ip>:3000/enterprise/extension-updates.xml` (enterprise policy update feed)
 
 ## Development
 

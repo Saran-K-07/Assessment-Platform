@@ -231,6 +231,7 @@ function persistLeetcodeSubmissionResponse(submissionData) {
         ...navigationData,
         latestLeetcodeSubmissionResponse: responseEntry,
         leetcodeSubmissionResponses: {
+          ...(navigationData.leetcodeSubmissionResponses || {}),
           [questionUrl]: responseEntry
         },
         updatedAt: new Date().toISOString()

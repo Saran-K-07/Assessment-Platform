@@ -4,8 +4,11 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "predev": "node ../scripts/sync-server-ip.js",
     "dev": "vite",
+    "prebuild": "node ../scripts/sync-server-ip.js",
     "build": "vite build",
+    "prepreview": "node ../scripts/sync-server-ip.js",
     "preview": "vite preview"
   },
   "dependencies": {

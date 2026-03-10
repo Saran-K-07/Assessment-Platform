@@ -24,7 +24,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return false;
     }
 
-    if (hostName === SERVER_IP || hostName === '127.0.0.1') {
+    if (hostName === SERVER_IP || hostName === '127.0.0.1' || hostName === 'localhost') {
       return true;
     }
 
@@ -132,6 +132,85 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  function buildApiBaseCandidates(preferredApiBaseUrl) {
+    const candidates = [];
+    const pushCandidate = (value) => {
+      const normalized = normalizeApiBaseUrl(value);
+      if (!normalized) {
+        return;
+      }
+
+      if (!candidates.includes(normalized)) {
+        candidates.push(normalized);
+      }
+    };
+
+    pushCandidate(preferredApiBaseUrl);
+    pushCandidate(`http://127.0.0.1:${API_PORT}`);
+    pushCandidate(`http://localhost:${API_PORT}`);
+    pushCandidate(`http://${SERVER_IP}:${API_PORT}`);
+    return candidates;
+  }
+
+  async function parseResponseJsonSafe(response) {
+    try {
+      return await response.json();
+    } catch {
+      return null;
+    }
+  }
+
+  async function loginWithFallback(email, password, preferredApiBaseUrl) {
+    const apiBaseCandidates = buildApiBaseCandidates(preferredApiBaseUrl);
+    let lastNetworkError = null;
+
+    for (const apiBaseUrl of apiBaseCandidates) {
+      try {
+        const response = await fetch(`${apiBaseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ email, password }),
+        });
+
+        const data = await parseResponseJsonSafe(response);
+
+        if (!response.ok && (response.status === 401 || response.status === 403) && data?.tokenExpired) {
+          forceLoginFromExpiredToken('Session expired. Please login again.');
+          return { handled: true };
+        }
+
+        if (response.ok && data?.token && data?.user) {
+          chrome.storage.local.set({
+            apiBaseUrl,
+            token: data.token,
+            user: data.user
+          }, () => {
+            showStatus('Login successful!');
+            showOptions(data.user);
+          });
+
+          return { handled: true };
+        }
+
+        if (response.status === 400 || response.status === 401 || response.status === 403) {
+          return {
+            handled: true,
+            errorMessage: data?.error || 'Login failed'
+          };
+        }
+      } catch (error) {
+        lastNetworkError = error;
+      }
+    }
+
+    return {
+      handled: true,
+      errorMessage: lastNetworkError ? 'Network error' : 'Unable to reach authentication server'
+    };
+  }
+
   // Check if user is logged in
   function checkAuth() {
     chrome.storage.local.get(['token', 'user'], (result) => {
@@ -179,9 +258,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function showStatus(message, isError = false) {
     authStatus.textContent = message;
-    authStatus.className = isError ? 'error' : 'status';
+    authStatus.className = `status ${isError ? 'error' : 'success'}`;
     setTimeout(() => {
       authStatus.textContent = '';
+      authStatus.className = '';
     }, 3000);
   }
 
@@ -232,32 +312,10 @@ document.addEventListener('DOMContentLoaded', () => {
   async function login(email, password) {
     try {
       const apiBaseUrl = await resolveApiBaseUrl();
-      const response = await fetch(`${apiBaseUrl}/api/auth/login`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ email, password }),
-      });
+      const loginResult = await loginWithFallback(email, password, apiBaseUrl);
 
-      const data = await response.json();
-
-      if (!response.ok && (response.status === 401 || response.status === 403) && data?.tokenExpired) {
-        forceLoginFromExpiredToken('Session expired. Please login again.')
-        return
-      }
-
-      if (response.ok) {
-        // Store token and user info
-        chrome.storage.local.set({
-          token: data.token,
-          user: data.user
-        }, () => {
-          showStatus('Login successful!');
-          showOptions(data.user);
-        });
-      } else {
-        showStatus(data.error || 'Login failed', true);
+      if (loginResult?.errorMessage) {
+        showStatus(loginResult.errorMessage, true);
       }
     } catch (error) {
       showStatus('Network error', true);

@@ -1,0 +1,7 @@
+Windows Registry Editor Version 5.00
+
+; Run as administrator.
+; Replace YOUR_EXTENSION_ID and YOUR_SERVER_URL before importing.
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist]
+"1"="YOUR_EXTENSION_ID;YOUR_SERVER_URL/enterprise/extension-updates.xml"

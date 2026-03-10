@@ -4,8 +4,10 @@ const path = require('path');
 const fs = require('fs');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
-const archiver = require('archiver');
 const db = require('./db');
+
+const EXTENSION_CRX_PATH = path.resolve(__dirname, '..', 'chrome-extension.crx');
+const EXTENSION_MANIFEST_PATH = path.resolve(__dirname, '..', 'chrome-extension', 'manifest.json');
 
 function readConfigFile() {
   const configPath = path.resolve(__dirname, '..', 'config.json');
@@ -36,6 +38,10 @@ const configuredServerHost = String(serverConfig.host || '0.0.0.0').trim() || '0
 const configuredServerPort = normalizePort(serverConfig.port, 4300);
 const configuredTestPageProtocol = String(serverConfig.testPage?.protocol || 'http').trim() || 'http';
 const configuredTestPagePort = normalizePort(serverConfig.testPage?.port || frontendConfig.port, 5173);
+const ENTERPRISE_EXTENSION_APP_ID = String(
+  process.env.ENTERPRISE_EXTENSION_APP_ID || serverConfig.enterpriseExtensionAppId || ''
+).trim();
+const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || serverConfig.publicBaseUrl || '').trim();
 
 const app = express();
 const PORT = normalizePort(process.env.PORT, configuredServerPort);
@@ -75,6 +81,39 @@ function buildTestUrl(req, testId) {
   return `${getTestPageBaseUrl(req)}/test/${testId}`;
 }
 
+function getPublicBaseUrl(req) {
+  if (PUBLIC_BASE_URL) {
+    return stripTrailingSlash(PUBLIC_BASE_URL);
+  }
+
+  const forwardedProto = String(req?.get('x-forwarded-proto') || '').split(',')[0].trim();
+  const forwardedHost = String(req?.get('x-forwarded-host') || '').split(',')[0].trim();
+
+  if (forwardedProto && forwardedHost) {
+    return `${forwardedProto}://${forwardedHost}`;
+  }
+
+  const requestProtocol = String(req?.protocol || configuredTestPageProtocol || 'http').trim() || 'http';
+  const requestHost = String(req?.get('host') || '').trim();
+
+  if (requestHost) {
+    return `${requestProtocol}://${requestHost}`;
+  }
+
+  return `${configuredTestPageProtocol}://${configuredServerIp}:${PORT}`;
+}
+
+function getEnterpriseExtensionVersion() {
+  try {
+    const rawManifest = fs.readFileSync(EXTENSION_MANIFEST_PATH, 'utf8');
+    const manifest = JSON.parse(rawManifest);
+    const version = String(manifest.version || '').trim();
+    return version || '1.0';
+  } catch {
+    return '1.0';
+  }
+}
+
 // Middleware
 app.use(cors()); // Allow cross-origin requests from extension
 app.use(express.json({ limit: '1mb' }));
@@ -109,9 +148,85 @@ function normalizeGroupName(groupName) {
   return String(groupName || '').trim().toLowerCase();
 }
 
+function normalizeRole(role) {
+  const normalized = String(role || '').trim().toLowerCase();
+
+  if (!normalized || normalized === 'user') {
+    return 'student';
+  }
+
+  return normalized;
+}
+
+const allowedUserRoles = new Set(['admin', 'teacher', 'student']);
+
+function isValidRole(role) {
+  return allowedUserRoles.has(normalizeRole(role));
+}
+
 function isReservedWebGroup(groupName) {
   return normalizeGroupName(groupName) === 'sudoer';
 }
+
+function loadAuthenticatedIamUser(req, res, next) {
+  db.get(
+    'SELECT id, email, department, batch, group_name, role FROM users WHERE id = ?',
+    [req.user.id],
+    (err, user) => {
+      if (err) {
+        return res.status(500).json({ error: 'Database error while resolving user access' });
+      }
+
+      if (!user) {
+        return res.status(401).json({ error: 'Authenticated user not found' });
+      }
+
+      req.iamUser = {
+        ...user,
+        role: normalizeRole(user.role),
+        group_name: normalizeGroupName(user.group_name)
+      };
+
+      return next();
+    }
+  );
+}
+
+function requireIamAccess({ roles = [], groups = [] } = {}) {
+  const normalizedAllowedRoles = new Set(roles.map((role) => normalizeRole(role)));
+  const normalizedAllowedGroups = new Set(groups.map((group) => normalizeGroupName(group)));
+
+  return (req, res, next) => {
+    const iamUser = req.iamUser;
+
+    if (!iamUser) {
+      return res.status(500).json({ error: 'IAM context not available for authorization' });
+    }
+
+    const hasRoleAccess = normalizedAllowedRoles.size > 0 && normalizedAllowedRoles.has(iamUser.role);
+    const hasGroupAccess = normalizedAllowedGroups.size > 0 && normalizedAllowedGroups.has(iamUser.group_name);
+
+    if (!hasRoleAccess && !hasGroupAccess) {
+      return res.status(403).json({
+        error: 'Access denied: insufficient role/group permission'
+      });
+    }
+
+    return next();
+  };
+}
+
+const requireAdminOrSudoer = [
+  authenticateToken,
+  loadAuthenticatedIamUser,
+  requireIamAccess({ roles: ['admin'], groups: ['sudoer'] })
+];
+
+const requireTeacherOrAdminOrSudoer = [
+  authenticateToken,
+  loadAuthenticatedIamUser,
+  requireIamAccess({ roles: ['admin', 'teacher'], groups: ['sudoer'] })
+];
 
 // Auth endpoints
 app.post('/api/auth/register', async (req, res) => {
@@ -177,7 +292,7 @@ app.post('/api/auth/login', (req, res) => {
       }
 
       const token = jwt.sign(
-        { id: user.id, email: user.email, role: user.role },
+        { id: user.id, email: user.email, role: normalizeRole(user.role) },
         JWT_SECRET,
         { expiresIn: '24h' }
       );
@@ -190,7 +305,7 @@ app.post('/api/auth/login', (req, res) => {
           department: user.department,
           batch: user.batch,
           group_name: user.group_name,
-          role: user.role
+          role: normalizeRole(user.role)
         }
       });
     });
@@ -209,11 +324,16 @@ app.get('/api/auth/me', authenticateToken, (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    res.json({ user });
+    res.json({
+      user: {
+        ...user,
+        role: normalizeRole(user.role)
+      }
+    });
   });
 });
 
-app.post('/api/users', authenticateToken, async (req, res) => {
+app.post('/api/users', ...requireAdminOrSudoer, async (req, res) => {
   try {
     const {
       email,
@@ -221,12 +341,12 @@ app.post('/api/users', authenticateToken, async (req, res) => {
       department = null,
       batch = null,
       group_name = null,
-      role = 'user'
+      role = 'student'
     } = req.body || {};
 
     const normalizedEmail = String(email || '').trim().toLowerCase();
     const normalizedPassword = String(password || '');
-    const normalizedRole = String(role || 'user').trim().toLowerCase() || 'user';
+    const normalizedRole = normalizeRole(role);
 
     if (!normalizedEmail || !normalizedPassword) {
       return res.status(400).json({ error: 'Email and password are required' });
@@ -234,6 +354,10 @@ app.post('/api/users', authenticateToken, async (req, res) => {
 
     if (isReservedWebGroup(group_name)) {
       return res.status(403).json({ error: 'group_name "sudoer" cannot be set through web access' });
+    }
+
+    if (!isValidRole(normalizedRole)) {
+      return res.status(400).json({ error: 'Invalid role. Allowed roles: admin, teacher, student' });
     }
 
     db.get('SELECT id FROM users WHERE email = ?', [normalizedEmail], async (checkErr, existingUser) => {
@@ -277,7 +401,7 @@ app.post('/api/users', authenticateToken, async (req, res) => {
   }
 });
 
-app.get('/api/users', authenticateToken, (req, res) => {
+app.get('/api/users', ...requireAdminOrSudoer, (req, res) => {
   db.all(
     `
       SELECT
@@ -303,7 +427,7 @@ app.get('/api/users', authenticateToken, (req, res) => {
   );
 });
 
-app.put('/api/users/:id', authenticateToken, async (req, res) => {
+app.put('/api/users/:id', ...requireAdminOrSudoer, async (req, res) => {
   try {
     const userId = Number(req.params.id);
 
@@ -317,12 +441,12 @@ app.put('/api/users/:id', authenticateToken, async (req, res) => {
       department = null,
       batch = null,
       group_name = null,
-      role = 'user'
+      role = 'student'
     } = req.body || {};
 
     const normalizedEmail = String(email || '').trim().toLowerCase();
     const normalizedPassword = String(password || '');
-    const normalizedRole = String(role || 'user').trim().toLowerCase() || 'user';
+    const normalizedRole = normalizeRole(role);
 
     if (!normalizedEmail) {
       return res.status(400).json({ error: 'Email is required' });
@@ -330,6 +454,10 @@ app.put('/api/users/:id', authenticateToken, async (req, res) => {
 
     if (isReservedWebGroup(group_name)) {
       return res.status(403).json({ error: 'group_name "sudoer" cannot be set through web access' });
+    }
+
+    if (!isValidRole(normalizedRole)) {
+      return res.status(400).json({ error: 'Invalid role. Allowed roles: admin, teacher, student' });
     }
 
     db.get('SELECT id FROM users WHERE id = ?', [userId], async (selectErr, existingUser) => {
@@ -424,7 +552,7 @@ app.put('/api/users/:id', authenticateToken, async (req, res) => {
   }
 });
 
-app.delete('/api/users/:id', authenticateToken, (req, res) => {
+app.delete('/api/users/:id', ...requireAdminOrSudoer, (req, res) => {
   const userId = Number(req.params.id);
 
   if (Number.isNaN(userId) || userId <= 0) {
@@ -444,51 +572,79 @@ app.delete('/api/users/:id', authenticateToken, (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    db.get('SELECT COUNT(*) AS total FROM tests WHERE created_by = ?', [userId], (testsErr, testsRow) => {
-      if (testsErr) {
-        return res.status(500).json({ error: 'Database error while checking user tests' });
-      }
+    db.serialize(() => {
+      db.run('BEGIN TRANSACTION');
 
-      const createdTestsCount = Number(testsRow?.total || 0);
-      if (createdTestsCount > 0) {
-        return res.status(400).json({
-          error: `Cannot delete user with ${createdTestsCount} created test(s). Delete or reassign those tests first.`
-        });
-      }
+      db.run(
+        `
+          DELETE FROM submissions
+          WHERE test_id IN (
+            SELECT id
+            FROM tests
+            WHERE created_by = ?
+          )
+        `,
+        [userId],
+        (deleteTestSubmissionsErr) => {
+          if (deleteTestSubmissionsErr) {
+            db.run('ROLLBACK');
+            return res.status(500).json({ error: 'Failed to delete submissions for created tests' });
+          }
 
-      db.serialize(() => {
-        db.run('BEGIN TRANSACTION');
-
-        db.run(
-          'UPDATE submissions SET user_id = NULL WHERE user_id = ?',
-          [userId],
-          (updateSubmissionErr) => {
-            if (updateSubmissionErr) {
-              db.run('ROLLBACK');
-              return res.status(500).json({ error: 'Failed to detach user from submissions' });
-            }
-
-            db.run('DELETE FROM users WHERE id = ?', [userId], function(deleteErr) {
-              if (deleteErr) {
+          db.run(
+            `
+              DELETE FROM test_codes
+              WHERE test_code IN (
+                SELECT test_code
+                FROM tests
+                WHERE created_by = ?
+                  AND test_code IS NOT NULL
+                  AND TRIM(test_code) <> ''
+              )
+            `,
+            [userId],
+            (deleteTestCodesErr) => {
+              if (deleteTestCodesErr) {
                 db.run('ROLLBACK');
-                return res.status(500).json({ error: 'Failed to delete user' });
+                return res.status(500).json({ error: 'Failed to delete test code mappings for user' });
               }
 
-              db.run('COMMIT', (commitErr) => {
-                if (commitErr) {
+              db.run('DELETE FROM tests WHERE created_by = ?', [userId], (deleteTestsErr) => {
+                if (deleteTestsErr) {
                   db.run('ROLLBACK');
-                  return res.status(500).json({ error: 'Failed to finalize user deletion' });
+                  return res.status(500).json({ error: 'Failed to delete tests for user' });
                 }
 
-                return res.json({
-                  message: 'User deleted successfully',
-                  deletedUserId: userId
+                db.run('DELETE FROM submissions WHERE user_id = ?', [userId], (deleteUserSubmissionsErr) => {
+                  if (deleteUserSubmissionsErr) {
+                    db.run('ROLLBACK');
+                    return res.status(500).json({ error: 'Failed to delete user submissions' });
+                  }
+
+                  db.run('DELETE FROM users WHERE id = ?', [userId], function(deleteErr) {
+                    if (deleteErr) {
+                      db.run('ROLLBACK');
+                      return res.status(500).json({ error: 'Failed to delete user' });
+                    }
+
+                    db.run('COMMIT', (commitErr) => {
+                      if (commitErr) {
+                        db.run('ROLLBACK');
+                        return res.status(500).json({ error: 'Failed to finalize user deletion' });
+                      }
+
+                      return res.json({
+                        message: 'User and related test data deleted successfully',
+                        deletedUserId: userId
+                      });
+                    });
+                  });
                 });
               });
-            });
-          }
-        );
-      });
+            }
+          );
+        }
+      );
     });
   });
 });
@@ -741,7 +897,7 @@ function buildSubmissionScoredResult(testRow, submissionAnswerPayload) {
   };
 }
 
-app.post('/api/tests', authenticateToken, (req, res) => {
+app.post('/api/tests', ...requireTeacherOrAdminOrSudoer, (req, res) => {
   try {
     const {
       title,
@@ -859,7 +1015,7 @@ app.post('/api/tests', authenticateToken, (req, res) => {
   }
 });
 
-app.put('/api/tests/:id', authenticateToken, (req, res) => {
+app.put('/api/tests/:id', ...requireTeacherOrAdminOrSudoer, (req, res) => {
   const testId = Number(req.params.id);
 
   if (Number.isNaN(testId) || testId <= 0) {
@@ -919,7 +1075,8 @@ app.put('/api/tests/:id', authenticateToken, (req, res) => {
         return res.status(404).json({ error: 'Test not found' });
       }
 
-      if (existingTest.created_by !== req.user.id) {
+      const isAdminOrSudoer = req.iamUser?.role === 'admin' || req.iamUser?.group_name === 'sudoer';
+      if (!isAdminOrSudoer && existingTest.created_by !== req.user.id) {
         return res.status(403).json({ error: 'You are not allowed to edit this test' });
       }
 
@@ -1017,9 +1174,23 @@ app.put('/api/tests/:id', authenticateToken, (req, res) => {
   );
 });
 
-app.get('/api/tests', authenticateToken, (req, res) => {
-  db.all(
+app.get('/api/tests', ...requireTeacherOrAdminOrSudoer, (req, res) => {
+  const canManageAllTests = req.iamUser?.role === 'admin' || req.iamUser?.group_name === 'sudoer';
+  const listQuery = canManageAllTests
+    ? `
+      SELECT
+        id,
+        name,
+        type,
+        duration,
+        attempt_count,
+        test_code,
+        created_at,
+        created_by
+      FROM tests
+      ORDER BY id DESC
     `
+    : `
       SELECT
         id,
         name,
@@ -1032,8 +1203,12 @@ app.get('/api/tests', authenticateToken, (req, res) => {
       FROM tests
       WHERE created_by = ?
       ORDER BY id DESC
-    `,
-    [req.user.id],
+    `;
+  const listParams = canManageAllTests ? [] : [req.user.id];
+
+  db.all(
+    listQuery,
+    listParams,
     (err, rows) => {
       if (err) {
         return res.status(500).json({ error: 'Database error' });
@@ -1056,7 +1231,7 @@ app.get('/api/tests', authenticateToken, (req, res) => {
   );
 });
 
-app.delete('/api/tests/:id', authenticateToken, (req, res) => {
+app.delete('/api/tests/:id', ...requireTeacherOrAdminOrSudoer, (req, res) => {
   const testId = Number(req.params.id);
 
   if (Number.isNaN(testId) || testId <= 0) {
@@ -1075,7 +1250,8 @@ app.delete('/api/tests/:id', authenticateToken, (req, res) => {
         return res.status(404).json({ error: 'Test not found' });
       }
 
-      if (existingTest.created_by !== req.user.id) {
+      const isAdminOrSudoer = req.iamUser?.role === 'admin' || req.iamUser?.group_name === 'sudoer';
+      if (!isAdminOrSudoer && existingTest.created_by !== req.user.id) {
         return res.status(403).json({ error: 'You are not allowed to delete this test' });
       }
 
@@ -1099,7 +1275,7 @@ app.delete('/api/tests/:id', authenticateToken, (req, res) => {
   );
 });
 
-app.get('/api/tests/:id/submissions', authenticateToken, (req, res) => {
+app.get('/api/tests/:id/submissions', ...requireTeacherOrAdminOrSudoer, (req, res) => {
   const testId = Number(req.params.id);
 
   if (Number.isNaN(testId) || testId <= 0) {
@@ -1127,7 +1303,8 @@ app.get('/api/tests/:id/submissions', authenticateToken, (req, res) => {
         return res.status(404).json({ error: 'Test not found' });
       }
 
-      if (testRow.created_by !== req.user.id) {
+      const isAdminOrSudoer = req.iamUser?.role === 'admin' || req.iamUser?.group_name === 'sudoer';
+      if (!isAdminOrSudoer && testRow.created_by !== req.user.id) {
         return res.status(403).json({ error: 'You are not allowed to view submissions for this test' });
       }
 
@@ -1463,28 +1640,50 @@ app.post('/api/test', authenticateToken, (req, res) => {
   }
 });
 
-app.get('/api/extension/download', (req, res) => {
-  const extensionPath = path.join(__dirname, '../chrome-extension');
-
-  if (!fs.existsSync(extensionPath)) {
-    return res.status(404).json({ error: 'Extension directory not found' });
-  }
-
-  res.setHeader('Content-Type', 'application/zip');
-  res.setHeader('Content-Disposition', 'attachment; filename="iamneo-chrome-extension.zip"');
-
-  const archive = archiver('zip', { zlib: { level: 9 } });
-
-  archive.on('error', () => {
-    if (!res.headersSent) {
-      return res.status(500).json({ error: 'Failed to create extension archive' });
+app.get(['/download', '/api/extension/download'], (req, res) => {
+  try {
+    if (!fs.existsSync(EXTENSION_CRX_PATH)) {
+      return res.status(404).json({ error: 'chrome-extension.crx not found in workspace root' });
     }
-    return res.end();
-  });
 
-  archive.directory(extensionPath, false);
-  archive.pipe(res);
-  archive.finalize();
+    res.setHeader('Content-Type', 'application/x-chrome-extension');
+    return res.download(EXTENSION_CRX_PATH, 'chrome-extension.crx');
+  } catch (error) {
+    console.error('❌ Error serving extension CRX:', error);
+    return res.status(500).json({ error: 'Failed to download extension CRX package' });
+  }
+});
+
+app.get(['/enterprise/extension-updates.xml', '/api/extension/enterprise-updates.xml'], (req, res) => {
+  try {
+    if (!ENTERPRISE_EXTENSION_APP_ID) {
+      return res.status(400).json({
+        error: 'ENTERPRISE_EXTENSION_APP_ID is required to generate enterprise update manifest'
+      });
+    }
+
+    if (!fs.existsSync(EXTENSION_CRX_PATH)) {
+      return res.status(404).json({ error: 'chrome-extension.crx not found in workspace root' });
+    }
+
+    const publicBaseUrl = getPublicBaseUrl(req);
+    const version = getEnterpriseExtensionVersion();
+    const codebaseUrl = `${publicBaseUrl}/download`;
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n` +
+      `<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">\n` +
+      `  <app appid="${ENTERPRISE_EXTENSION_APP_ID}">\n` +
+      `    <updatecheck codebase="${codebaseUrl}" version="${version}" />\n` +
+      `  </app>\n` +
+      `</gupdate>\n`;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.type('application/xml');
+    return res.send(xml);
+  } catch (error) {
+    console.error('❌ Error generating enterprise update manifest:', error);
+    return res.status(500).json({ error: 'Failed to generate enterprise update manifest' });
+  }
 });
 
 // Serve test page

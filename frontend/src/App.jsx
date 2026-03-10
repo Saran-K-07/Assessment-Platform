@@ -16,6 +16,8 @@ const createMcqQuestion = () => ({
 const createLeetcodeQuestion = () => ({ url: '', maxMarks: '', maxTestcases: '' })
 const allowedUserRoles = ['admin', 'teacher', 'student']
 const normalizeUserRole = (role) => (allowedUserRoles.includes(role) ? role : 'student')
+const getUserRole = (user) => normalizeUserRole(user?.role)
+const isStudentUser = (user) => getUserRole(user) === 'student'
 const createTestConfiguration = () => ({
   restrictTabSwitching: false,
   preventCopyPaste: false,
@@ -154,6 +156,20 @@ function App() {
 
   useEffect(() => {
     const publicTestId = getTestIdFromPath(currentPath)
+    const studentUser = user && isStudentUser(user)
+
+    if (studentUser) {
+      if (publicTestId && hasExtensionAccessMarker()) {
+        return
+      }
+
+      if (currentPath !== '/') {
+        navigateTo('/')
+      }
+
+      setError('Students can only access tests through the extension.')
+      return
+    }
 
     if (user && currentPath === '/') {
       navigateTo('/dashboard')
@@ -1053,7 +1069,9 @@ function App() {
                   type="button"
                   className="danger-button"
                   onClick={() => {
-                    const shouldDelete = window.confirm(`Delete user ${managedUser.email}?`)
+                    const shouldDelete = window.confirm(
+                      `Are you sure you want to delete user ${managedUser.email}? This will permanently delete their related test data.`
+                    )
                     if (shouldDelete) {
                       deleteManagedUser(managedUser.id)
                     }
@@ -1651,6 +1669,13 @@ function App() {
       localStorage.setItem('authToken', data.token)
       localStorage.setItem('authUser', JSON.stringify(data.user))
       setUser(data.user)
+
+      if (isStudentUser(data.user)) {
+        setError('Students can only access tests through the extension.')
+        navigateTo('/')
+        return
+      }
+
       navigateTo('/dashboard')
     } catch (requestError) {
       setError('Unable to connect to server')
@@ -1663,16 +1688,16 @@ function App() {
     <main className="page">
       <section className="card public-test-card">
         <h1>Install Chrome Extension</h1>
-        <p>Download the latest extension package from server and load it in Chrome.</p>
+        <p>Download the latest extension CRX package from server and install it in Chrome.</p>
 
         {(() => {
           const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:'
           const hostName = window.location.hostname
-          const directDownloadUrl = `${protocol}//${hostName}:${serverApiPort}/api/extension/download`
+          const directDownloadUrl = `${protocol}//${hostName}:${serverApiPort}/download`
 
           return (
             <p>
-              <a href={directDownloadUrl}>Download Extension ZIP</a>
+              <a href={directDownloadUrl}>Download Extension CRX</a>
             </p>
           )
         })()}
@@ -1682,10 +1707,10 @@ function App() {
         ) : null}
 
         <ol>
-          <li>Extract the downloaded ZIP.</li>
           <li>Open <strong>chrome://extensions/</strong> in Chrome.</li>
           <li>Enable <strong>Developer mode</strong>.</li>
-          <li>Click <strong>Load unpacked</strong> and select the extracted extension folder.</li>
+          <li>Install the downloaded CRX file.</li>
+          <li>If blocked by browser policy, use <strong>Load unpacked</strong> with the extension folder.</li>
         </ol>
       </section>
     </main>
@@ -1780,6 +1805,17 @@ function App() {
   }
 
   if (user && protectedRoutes.includes(currentPath)) {
+    if (isStudentUser(user)) {
+      return (
+        <main className="page">
+          <section className="card">
+            <h1>Access Denied</h1>
+            <p className="error">Students can only access tests through the extension.</p>
+          </section>
+        </main>
+      )
+    }
+
     let pageTitle = 'Dashboard'
 
     if (currentPath === '/test/add') {

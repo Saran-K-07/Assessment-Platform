@@ -4,7 +4,7 @@
   "version": "1.0",
   "description": "Tracks LeetCode submissions and sends data to server",
   "permissions": ["storage", "activeTab", "notifications", "tabs", "windows"],
-  "host_permissions": ["https://leetcode.com/*", "http://*/*"],
+  "host_permissions": ["https://leetcode.com/*", "http://*/*", "https://*/*"],
   "content_scripts": [
     {
       "matches": [
@@ -12,7 +12,7 @@
         "https://leetcode.com/problems/*/submissions/*",
         "http://*/test/*",
         "https://*/test/*",
-        "file://*/*test.html"
+        "file:///*test.html"
       ],
       "js": ["config.js", "content.js"],
       "run_at": "document_end"
