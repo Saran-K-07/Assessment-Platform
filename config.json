@@ -1,6 +1,6 @@
 {
   "server": {
-    "ip": "192.168.1.16",
+    "ip": "172.21.4.186",
     "host": "0.0.0.0",
     "port": 4300,
     "jwtSecret": "your-secret-key-change-in-production",

@@ -18,6 +18,7 @@ const allowedUserRoles = ['admin', 'teacher', 'student']
 const normalizeUserRole = (role) => (allowedUserRoles.includes(role) ? role : 'student')
 const getUserRole = (user) => normalizeUserRole(user?.role)
 const isStudentUser = (user) => getUserRole(user) === 'student'
+const isXlsFileName = (name) => String(name || '').trim().toLowerCase().endsWith('.xls')
 const createTestConfiguration = () => ({
   restrictTabSwitching: false,
   preventCopyPaste: false,
@@ -56,6 +57,11 @@ function App() {
   const [addTestLoading, setAddTestLoading] = useState(false)
   const [addTestError, setAddTestError] = useState('')
   const [addTestSuccess, setAddTestSuccess] = useState('')
+  const [bulkTestFile, setBulkTestFile] = useState(null)
+  const [bulkTestLoading, setBulkTestLoading] = useState(false)
+  const [bulkTestTemplateLoading, setBulkTestTemplateLoading] = useState(false)
+  const [bulkTestError, setBulkTestError] = useState('')
+  const [bulkTestSuccess, setBulkTestSuccess] = useState('')
   const [testTitle, setTestTitle] = useState('')
   const [testCode, setTestCode] = useState('')
   const [testDuration, setTestDuration] = useState('')
@@ -91,6 +97,11 @@ function App() {
   const [addUserLoading, setAddUserLoading] = useState(false)
   const [addUserError, setAddUserError] = useState('')
   const [addUserSuccess, setAddUserSuccess] = useState('')
+  const [bulkUserFile, setBulkUserFile] = useState(null)
+  const [bulkUserLoading, setBulkUserLoading] = useState(false)
+  const [bulkUserTemplateLoading, setBulkUserTemplateLoading] = useState(false)
+  const [bulkUserError, setBulkUserError] = useState('')
+  const [bulkUserSuccess, setBulkUserSuccess] = useState('')
   const [managedUsers, setManagedUsers] = useState([])
   const [manageUsersLoading, setManageUsersLoading] = useState(false)
   const [manageUsersError, setManageUsersError] = useState('')
@@ -739,6 +750,149 @@ function App() {
     setAddUserRole('student')
   }
 
+  const formatBulkUploadError = (responseData, fallbackMessage) => {
+    const errorMessage = responseData?.error || fallbackMessage
+    const details = Array.isArray(responseData?.details) ? responseData.details : []
+    if (details.length === 0) {
+      return errorMessage
+    }
+
+    return `${errorMessage}: ${details.slice(0, 3).join(' | ')}`
+  }
+
+  const triggerFileDownload = (blob, fileName) => {
+    const objectUrl = window.URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = fileName
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    window.URL.revokeObjectURL(objectUrl)
+  }
+
+  const downloadXlsTemplate = async ({ endpoint, fileName, setLoading, setError }) => {
+    setError('')
+
+    const token = localStorage.getItem('authToken')
+    if (!token) {
+      setError('Please login again')
+      return
+    }
+
+    setLoading(true)
+
+    try {
+      const response = await fetch(endpoint, {
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      })
+
+      if (!response.ok) {
+        const data = await response.json()
+
+        if (shouldRedirectToLoginFromTokenError(response, data)) {
+          return
+        }
+
+        setError(data?.error || 'Unable to download template')
+        return
+      }
+
+      const blob = await response.blob()
+      triggerFileDownload(blob, fileName)
+    } catch {
+      setError('Unable to connect to server')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleBulkUserFileChange = (event) => {
+    const file = event.target.files?.[0] || null
+    setBulkUserError('')
+    setBulkUserSuccess('')
+
+    if (!file) {
+      setBulkUserFile(null)
+      return
+    }
+
+    if (!isXlsFileName(file.name)) {
+      setBulkUserFile(null)
+      setBulkUserError('Only .xls files are allowed for bulk user upload')
+      return
+    }
+
+    setBulkUserFile(file)
+  }
+
+  const handleBulkUsersUpload = async () => {
+    setBulkUserError('')
+    setBulkUserSuccess('')
+
+    const token = localStorage.getItem('authToken')
+    if (!token) {
+      setBulkUserError('Please login again')
+      return
+    }
+
+    if (!bulkUserFile) {
+      setBulkUserError('Please choose a .xls file first')
+      return
+    }
+
+    if (!isXlsFileName(bulkUserFile.name)) {
+      setBulkUserError('Only .xls files are allowed for bulk user upload')
+      return
+    }
+
+    setBulkUserLoading(true)
+
+    try {
+      const payload = new FormData()
+      payload.append('file', bulkUserFile)
+
+      const response = await fetch('/api/users/bulk-upload', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`
+        },
+        body: payload
+      })
+
+      const data = await response.json()
+
+      if (shouldRedirectToLoginFromTokenError(response, data)) {
+        return
+      }
+
+      if (!response.ok) {
+        setBulkUserError(formatBulkUploadError(data, 'Unable to bulk upload users'))
+        return
+      }
+
+      setBulkUserSuccess(
+        `Users upload complete. Created: ${data.createdCount || 0}, skipped: ${data.skippedCount || 0}, rows: ${data.totalRows || 0}`
+      )
+      setBulkUserFile(null)
+    } catch {
+      setBulkUserError('Unable to connect to server')
+    } finally {
+      setBulkUserLoading(false)
+    }
+  }
+
+  const handleDownloadUserTemplate = async () => {
+    await downloadXlsTemplate({
+      endpoint: '/api/users/template',
+      fileName: 'users-upload-template.xls',
+      setLoading: setBulkUserTemplateLoading,
+      setError: setBulkUserError
+    })
+  }
+
   const handleAddUserSubmit = async (event) => {
     event.preventDefault()
     setAddUserError('')
@@ -912,6 +1066,36 @@ function App() {
 
   const renderAddUserPage = () => (
     <form onSubmit={handleAddUserSubmit} className="form section-form">
+      <section className="subsection">
+        <h3>Bulk Upload Users (.xls)</h3>
+        <p className="muted-text">
+          Required columns: email, password, role. Optional columns: department, batch, group_name.
+        </p>
+        <input
+          type="file"
+          accept=".xls"
+          onChange={handleBulkUserFileChange}
+        />
+        <button
+          type="button"
+          onClick={handleBulkUsersUpload}
+          disabled={bulkUserLoading || !bulkUserFile}
+        >
+          {bulkUserLoading ? 'Uploading...' : 'Upload Users XLS'}
+        </button>
+        <button
+          type="button"
+          onClick={handleDownloadUserTemplate}
+          disabled={bulkUserTemplateLoading}
+        >
+          {bulkUserTemplateLoading ? 'Preparing Template...' : 'Download Users XLS Template'}
+        </button>
+        {bulkUserError ? <p className="error">{bulkUserError}</p> : null}
+        {bulkUserSuccess ? <p className="success">{bulkUserSuccess}</p> : null}
+      </section>
+
+      <h3>Manual Add User</h3>
+
       <label htmlFor="add-user-email">Email</label>
       <input
         id="add-user-email"
@@ -1179,6 +1363,108 @@ function App() {
     setTestConfiguration(createTestConfiguration())
   }
 
+  const handleBulkTestFileChange = (event) => {
+    const file = event.target.files?.[0] || null
+    setBulkTestError('')
+    setBulkTestSuccess('')
+
+    if (!file) {
+      setBulkTestFile(null)
+      return
+    }
+
+    if (!isXlsFileName(file.name)) {
+      setBulkTestFile(null)
+      setBulkTestError('Only .xls files are allowed for bulk question upload')
+      return
+    }
+
+    setBulkTestFile(file)
+  }
+
+  const handleBulkQuestionsUpload = async () => {
+    setBulkTestError('')
+    setBulkTestSuccess('')
+
+    const token = localStorage.getItem('authToken')
+    if (!token) {
+      setBulkTestError('Please login again')
+      return
+    }
+
+    if (!bulkTestFile) {
+      setBulkTestError('Please choose a .xls file first')
+      return
+    }
+
+    if (!isXlsFileName(bulkTestFile.name)) {
+      setBulkTestError('Only .xls files are allowed for bulk question upload')
+      return
+    }
+
+    setBulkTestLoading(true)
+
+    try {
+      const payload = new FormData()
+      payload.append('file', bulkTestFile)
+
+      const response = await fetch('/api/tests/questions-upload', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`
+        },
+        body: payload
+      })
+
+      const data = await response.json()
+
+      if (shouldRedirectToLoginFromTokenError(response, data)) {
+        return
+      }
+
+      if (!response.ok) {
+        setBulkTestError(formatBulkUploadError(data, 'Unable to bulk upload questions'))
+        return
+      }
+
+      const uploadedMcqQuestions = Array.isArray(data.mcqQuestions) ? data.mcqQuestions : []
+      const uploadedLeetcodeQuestions = Array.isArray(data.leetcodeQuestions) ? data.leetcodeQuestions : []
+
+      if (uploadedMcqQuestions.length === 0 && uploadedLeetcodeQuestions.length === 0) {
+        setBulkTestError('No valid MCQ or Leetcode questions found in uploaded file')
+        return
+      }
+
+      if (uploadedMcqQuestions.length > 0) {
+        setMcqEnabled(true)
+        setMcqQuestions(uploadedMcqQuestions)
+      }
+
+      if (uploadedLeetcodeQuestions.length > 0) {
+        setLeetcodeEnabled(true)
+        setLeetcodeQuestions(uploadedLeetcodeQuestions)
+      }
+
+      setBulkTestSuccess(
+        `Questions upload complete. Loaded MCQ: ${uploadedMcqQuestions.length}, Leetcode: ${uploadedLeetcodeQuestions.length}.`
+      )
+      setBulkTestFile(null)
+    } catch {
+      setBulkTestError('Unable to connect to server')
+    } finally {
+      setBulkTestLoading(false)
+    }
+  }
+
+  const handleDownloadTestTemplate = async () => {
+    await downloadXlsTemplate({
+      endpoint: '/api/tests/template',
+      fileName: 'questions-upload-template.xls',
+      setLoading: setBulkTestTemplateLoading,
+      setError: setBulkTestError
+    })
+  }
+
   const handleAddTestSubmit = async (event) => {
     event.preventDefault()
     setAddTestError('')
@@ -1292,6 +1578,8 @@ function App() {
 
   const renderAddTestPage = () => (
     <form onSubmit={handleAddTestSubmit} className="form section-form">
+      <h3>Add Test</h3>
+
       {editingManagedTestId ? (
         <section className="subsection">
           <h3>Editing Test ID: {editingManagedTestId}</h3>
@@ -1343,6 +1631,37 @@ function App() {
         onChange={(event) => setTestAttemptCount(event.target.value)}
         required
       />
+
+      <section className="subsection">
+        <h3>Bulk Upload Questions (.xls)</h3>
+        <p className="muted-text">
+          Required columns: question_type.
+          For mcq rows use question, option_1, option_2, option_3, option_4, correct_options.
+          For leetcode rows use leetcode_url.
+          Optional columns: use_general_scoring, right_marks, negative_marks, partial_1, partial_2, partial_3, partial_4, max_marks, max_testcases.
+        </p>
+        <input
+          type="file"
+          accept=".xls"
+          onChange={handleBulkTestFileChange}
+        />
+        <button
+          type="button"
+          onClick={handleBulkQuestionsUpload}
+          disabled={bulkTestLoading || !bulkTestFile}
+        >
+          {bulkTestLoading ? 'Uploading...' : 'Upload Questions XLS'}
+        </button>
+        <button
+          type="button"
+          onClick={handleDownloadTestTemplate}
+          disabled={bulkTestTemplateLoading}
+        >
+          {bulkTestTemplateLoading ? 'Preparing Template...' : 'Download Questions XLS Template'}
+        </button>
+        {bulkTestError ? <p className="error">{bulkTestError}</p> : null}
+        {bulkTestSuccess ? <p className="success">{bulkTestSuccess}</p> : null}
+      </section>
 
       <label className="checkbox-row">
         <input

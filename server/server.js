@@ -2,11 +2,19 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
+const { spawn } = require('child_process');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const multer = require('multer');
+const XLSX = require('xlsx');
 const db = require('./db');
 
+const WORKSPACE_ROOT = path.resolve(__dirname, '..');
+const EXTENSION_SOURCE_DIR = path.resolve(WORKSPACE_ROOT, 'chrome-extension');
 const EXTENSION_CRX_PATH = path.resolve(__dirname, '..', 'chrome-extension.crx');
+const EXTENSION_CRX_ZIP_PATH = path.resolve(__dirname, '..', 'chrome-extension-crx.zip');
+const EXTENSION_PRIVATE_KEY_PATH = path.resolve(WORKSPACE_ROOT, 'chrome-extension.pem');
+const PACK_EXTENSION_SCRIPT_PATH = path.resolve(WORKSPACE_ROOT, 'scripts', 'pack-extension-crx.js');
 const EXTENSION_MANIFEST_PATH = path.resolve(__dirname, '..', 'chrome-extension', 'manifest.json');
 
 function readConfigFile() {
@@ -42,6 +50,26 @@ const ENTERPRISE_EXTENSION_APP_ID = String(
   process.env.ENTERPRISE_EXTENSION_APP_ID || serverConfig.enterpriseExtensionAppId || ''
 ).trim();
 const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || serverConfig.publicBaseUrl || '').trim();
+const MAX_BULK_UPLOAD_FILE_SIZE = 2 * 1024 * 1024;
+
+function hasXlsExtension(fileName) {
+  return String(fileName || '').trim().toLowerCase().endsWith('.xls');
+}
+
+const xlsUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_BULK_UPLOAD_FILE_SIZE
+  },
+  fileFilter: (_req, file, callback) => {
+    if (hasXlsExtension(file?.originalname)) {
+      callback(null, true);
+      return;
+    }
+
+    callback(new Error('Only .xls file format is supported'));
+  }
+});
 
 const app = express();
 const PORT = normalizePort(process.env.PORT, configuredServerPort);
@@ -114,6 +142,115 @@ function getEnterpriseExtensionVersion() {
   }
 }
 
+async function getLatestMtimeMs(targetPath) {
+  try {
+    const stats = await fs.promises.stat(targetPath);
+
+    if (!stats.isDirectory()) {
+      return stats.mtimeMs;
+    }
+
+    let latestMtimeMs = stats.mtimeMs;
+    const entries = await fs.promises.readdir(targetPath, { withFileTypes: true });
+
+    for (const entry of entries) {
+      const entryPath = path.join(targetPath, entry.name);
+      const entryMtimeMs = await getLatestMtimeMs(entryPath);
+      latestMtimeMs = Math.max(latestMtimeMs, entryMtimeMs);
+    }
+
+    return latestMtimeMs;
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      return 0;
+    }
+
+    throw error;
+  }
+}
+
+function runCommand(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+
+    let stderr = '';
+
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk || '');
+    });
+
+    child.on('error', (error) => {
+      reject(error);
+    });
+
+    child.on('close', (code) => {
+      if (code === 0) {
+        resolve();
+        return;
+      }
+
+      const details = stderr.trim();
+      reject(new Error(details || `${command} exited with code ${code}`));
+    });
+  });
+}
+
+let extensionBuildPromise = null;
+
+async function rebuildExtensionArtifacts() {
+  if (!fs.existsSync(EXTENSION_SOURCE_DIR)) {
+    throw new Error('chrome-extension directory not found in workspace root');
+  }
+
+  if (!fs.existsSync(EXTENSION_PRIVATE_KEY_PATH)) {
+    throw new Error('chrome-extension.pem not found in workspace root');
+  }
+
+  await runCommand(process.execPath, [PACK_EXTENSION_SCRIPT_PATH], { cwd: WORKSPACE_ROOT });
+
+  if (!fs.existsSync(EXTENSION_CRX_PATH)) {
+    throw new Error('CRX generation completed but chrome-extension.crx was not found');
+  }
+
+  await runCommand('zip', ['-j', '-q', EXTENSION_CRX_ZIP_PATH, EXTENSION_CRX_PATH], { cwd: WORKSPACE_ROOT });
+
+  if (!fs.existsSync(EXTENSION_CRX_ZIP_PATH)) {
+    throw new Error('ZIP packaging completed but chrome-extension-crx.zip was not found');
+  }
+}
+
+async function ensureExtensionZipIsCurrent() {
+  if (extensionBuildPromise) {
+    return extensionBuildPromise;
+  }
+
+  const buildTask = (async () => {
+    const sourceMtimeMs = await getLatestMtimeMs(EXTENSION_SOURCE_DIR);
+    const crxMtimeMs = await getLatestMtimeMs(EXTENSION_CRX_PATH);
+    const zipMtimeMs = await getLatestMtimeMs(EXTENSION_CRX_ZIP_PATH);
+
+    const hasAllArtifacts = crxMtimeMs > 0 && zipMtimeMs > 0;
+    const sourceChangedSinceBuild = sourceMtimeMs > crxMtimeMs || sourceMtimeMs > zipMtimeMs;
+
+    if (!hasAllArtifacts || sourceChangedSinceBuild) {
+      await rebuildExtensionArtifacts();
+    }
+  })();
+
+  extensionBuildPromise = buildTask;
+
+  try {
+    await buildTask;
+  } finally {
+    if (extensionBuildPromise === buildTask) {
+      extensionBuildPromise = null;
+    }
+  }
+}
+
 // Middleware
 app.use(cors()); // Allow cross-origin requests from extension
 app.use(express.json({ limit: '1mb' }));
@@ -147,6 +284,145 @@ function authenticateToken(req, res, next) {
 function normalizeGroupName(groupName) {
   return String(groupName || '').trim().toLowerCase();
 }
+
+function normalizeSpreadsheetColumnName(columnName) {
+  return String(columnName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+function normalizeSpreadsheetRow(row) {
+  const normalizedRow = {};
+
+  Object.entries(row || {}).forEach(([key, value]) => {
+    const normalizedKey = normalizeSpreadsheetColumnName(key);
+    if (!normalizedKey || normalizedRow[normalizedKey] !== undefined) {
+      return;
+    }
+
+    normalizedRow[normalizedKey] = value;
+  });
+
+  return normalizedRow;
+}
+
+function getSpreadsheetValue(row, aliases) {
+  for (const alias of aliases) {
+    const normalizedAlias = normalizeSpreadsheetColumnName(alias);
+    const rawValue = row?.[normalizedAlias];
+
+    if (rawValue === undefined || rawValue === null) {
+      continue;
+    }
+
+    const normalizedValue = String(rawValue).trim();
+    if (normalizedValue) {
+      return normalizedValue;
+    }
+  }
+
+  return '';
+}
+
+function toNullableString(value) {
+  const normalizedValue = String(value || '').trim();
+  return normalizedValue ? normalizedValue : null;
+}
+
+function dbGetAsync(query, params = []) {
+  return new Promise((resolve, reject) => {
+    db.get(query, params, (error, row) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+
+      resolve(row || null);
+    });
+  });
+}
+
+function dbRunAsync(query, params = []) {
+  return new Promise((resolve, reject) => {
+    db.run(query, params, function runCallback(error) {
+      if (error) {
+        reject(error);
+        return;
+      }
+
+      resolve(this);
+    });
+  });
+}
+
+function parseXlsRowsFromFile(file) {
+  if (!file?.buffer) {
+    throw new Error('Missing XLS file content');
+  }
+
+  const workbook = XLSX.read(file.buffer, { type: 'buffer' });
+  const firstSheetName = workbook.SheetNames?.[0];
+
+  if (!firstSheetName) {
+    throw new Error('XLS file does not contain any sheet');
+  }
+
+  const firstSheet = workbook.Sheets[firstSheetName];
+  const rows = XLSX.utils.sheet_to_json(firstSheet, { defval: '' });
+
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw new Error('XLS file is empty. Add at least one data row');
+  }
+
+  return rows;
+}
+
+function handleXlsUpload(req, res, next) {
+  xlsUpload.single('file')(req, res, (error) => {
+    if (!error) {
+      next();
+      return;
+    }
+
+    if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE') {
+      res.status(400).json({ error: 'File is too large. Max size is 2 MB' });
+      return;
+    }
+
+    res.status(400).json({ error: error.message || 'Invalid upload file' });
+  });
+}
+
+function buildXlsTemplateBuffer(headers) {
+  const workbook = XLSX.utils.book_new();
+  const worksheet = XLSX.utils.aoa_to_sheet([headers]);
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Template');
+
+  return XLSX.write(workbook, {
+    type: 'buffer',
+    bookType: 'biff8'
+  });
+}
+
+function sendXlsTemplate(res, fileName, headers) {
+  const buffer = buildXlsTemplateBuffer(headers);
+  res.setHeader('Content-Type', 'application/vnd.ms-excel');
+  res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+  res.setHeader('Content-Length', buffer.length);
+  res.send(buffer);
+}
+
+const defaultBulkTestConfiguration = {
+  restrictTabSwitching: false,
+  preventCopyPaste: false,
+  requireFullScreen: false,
+  closeNonTestTabs: true,
+  trackApplicationSwitch: true,
+  appSwitchWarningLimit: 3,
+  appSwitchAutoSubmitCount: 4
+};
 
 function normalizeRole(role) {
   const normalized = String(role || '').trim().toLowerCase();
@@ -398,6 +674,115 @@ app.post('/api/users', ...requireAdminOrSudoer, async (req, res) => {
     });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.get('/api/users/template', ...requireAdminOrSudoer, (_req, res) => {
+  sendXlsTemplate(res, 'users-upload-template.xls', [
+    'email',
+    'password',
+    'role',
+    'department',
+    'batch',
+    'group_name'
+  ]);
+});
+
+app.post('/api/users/bulk-upload', ...requireAdminOrSudoer, handleXlsUpload, async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'Please upload an .xls file in the file field' });
+    }
+
+    const rows = parseXlsRowsFromFile(req.file);
+    const validationErrors = [];
+    const usersToCreate = [];
+
+    rows.forEach((rawRow, index) => {
+      const row = normalizeSpreadsheetRow(rawRow);
+      const rowNumber = index + 2;
+      const email = getSpreadsheetValue(row, ['email', 'user_email']);
+      const password = getSpreadsheetValue(row, ['password', 'user_password']);
+      const role = getSpreadsheetValue(row, ['role', 'user_role']) || 'student';
+      const department = getSpreadsheetValue(row, ['department']);
+      const batch = getSpreadsheetValue(row, ['batch']);
+      const groupName = getSpreadsheetValue(row, ['group_name', 'group']);
+
+      if (!email || !password) {
+        validationErrors.push(`Row ${rowNumber}: email and password are required`);
+        return;
+      }
+
+      if (isReservedWebGroup(groupName)) {
+        validationErrors.push(`Row ${rowNumber}: group_name "sudoer" is not allowed via web upload`);
+        return;
+      }
+
+      if (!isValidRole(role)) {
+        validationErrors.push(`Row ${rowNumber}: invalid role "${role}"`);
+        return;
+      }
+
+      usersToCreate.push({
+        rowNumber,
+        email: String(email).trim().toLowerCase(),
+        password,
+        role: normalizeRole(role),
+        department: toNullableString(department),
+        batch: toNullableString(batch),
+        groupName: toNullableString(groupName)
+      });
+    });
+
+    if (validationErrors.length > 0) {
+      return res.status(400).json({
+        error: 'Invalid XLS content for users upload',
+        requiredColumns: ['email', 'password', 'role'],
+        optionalColumns: ['department', 'batch', 'group_name'],
+        details: validationErrors
+      });
+    }
+
+    let createdCount = 0;
+    let skippedCount = 0;
+
+    for (const userRow of usersToCreate) {
+      const existingUser = await dbGetAsync('SELECT id FROM users WHERE email = ?', [userRow.email]);
+      if (existingUser) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const hashedPassword = await bcrypt.hash(userRow.password, 10);
+
+      await dbRunAsync(
+        `
+          INSERT INTO users (email, password, department, batch, group_name, role)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `,
+        [
+          userRow.email,
+          hashedPassword,
+          userRow.department,
+          userRow.batch,
+          userRow.groupName,
+          userRow.role
+        ]
+      );
+
+      createdCount += 1;
+    }
+
+    return res.status(201).json({
+      message: 'User bulk upload processed successfully',
+      createdCount,
+      skippedCount,
+      totalRows: usersToCreate.length
+    });
+  } catch (error) {
+    return res.status(400).json({
+      error: error?.message || 'Failed to process users bulk upload'
+    });
   }
 });
 
@@ -1012,6 +1397,330 @@ app.post('/api/tests', ...requireTeacherOrAdminOrSudoer, (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.get('/api/tests/template', ...requireTeacherOrAdminOrSudoer, (_req, res) => {
+  sendXlsTemplate(res, 'questions-upload-template.xls', [
+    'question_type',
+    'question',
+    'option_1',
+    'option_2',
+    'option_3',
+    'option_4',
+    'correct_options',
+    'use_general_scoring',
+    'right_marks',
+    'negative_marks',
+    'partial_1',
+    'partial_2',
+    'partial_3',
+    'partial_4',
+    'leetcode_url',
+    'max_marks',
+    'max_testcases'
+  ]);
+});
+
+app.post('/api/tests/questions-upload', ...requireTeacherOrAdminOrSudoer, handleXlsUpload, async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'Please upload an .xls file in the file field' });
+    }
+
+    const rows = parseXlsRowsFromFile(req.file);
+    const validationErrors = [];
+    const parsedMcqQuestions = [];
+    const parsedLeetcodeQuestions = [];
+
+    rows.forEach((rawRow, index) => {
+      const row = normalizeSpreadsheetRow(rawRow);
+      const rowNumber = index + 2;
+
+      const rowTypeRaw = getSpreadsheetValue(row, ['question_type', 'type']).toLowerCase();
+      const leetcodeUrl = getSpreadsheetValue(row, ['leetcode_url', 'url']);
+      const resolvedType = rowTypeRaw
+        || (leetcodeUrl ? 'leetcode' : 'mcq');
+
+      if (resolvedType !== 'mcq' && resolvedType !== 'leetcode') {
+        validationErrors.push(`Row ${rowNumber}: question_type must be either mcq or leetcode`);
+        return;
+      }
+
+      if (resolvedType === 'leetcode') {
+        if (!leetcodeUrl) {
+          validationErrors.push(`Row ${rowNumber}: leetcode_url is required for leetcode row`);
+          return;
+        }
+
+        const maxMarksRaw = getSpreadsheetValue(row, ['max_marks']);
+        const maxTestcasesRaw = getSpreadsheetValue(row, ['max_testcases']);
+
+        const maxMarks = maxMarksRaw === '' ? 0 : Number(maxMarksRaw);
+        const maxTestcases = maxTestcasesRaw === '' ? 0 : Number(maxTestcasesRaw);
+
+        if (Number.isNaN(maxMarks) || maxMarks < 0) {
+          validationErrors.push(`Row ${rowNumber}: max_marks must be a valid non-negative number`);
+          return;
+        }
+
+        if (!Number.isInteger(maxTestcases) || maxTestcases < 0) {
+          validationErrors.push(`Row ${rowNumber}: max_testcases must be a valid non-negative integer`);
+          return;
+        }
+
+        parsedLeetcodeQuestions.push({
+          url: leetcodeUrl,
+          maxMarks: String(maxMarks),
+          maxTestcases: String(maxTestcases)
+        });
+
+        return;
+      }
+
+      const questionText = getSpreadsheetValue(row, ['question']);
+      const option1 = getSpreadsheetValue(row, ['option_1', 'option1']);
+      const option2 = getSpreadsheetValue(row, ['option_2', 'option2']);
+      const option3 = getSpreadsheetValue(row, ['option_3', 'option3']);
+      const option4 = getSpreadsheetValue(row, ['option_4', 'option4']);
+      const correctOptionsRaw = getSpreadsheetValue(row, ['correct_options', 'correct']);
+
+      if (!questionText) {
+        validationErrors.push(`Row ${rowNumber}: question is required`);
+        return;
+      }
+
+      if (!option1 || !option2 || !option3 || !option4) {
+        validationErrors.push(`Row ${rowNumber}: option_1 to option_4 are required`);
+        return;
+      }
+
+      if (!correctOptionsRaw) {
+        validationErrors.push(`Row ${rowNumber}: correct_options is required (example: 1 or 1,3)`);
+        return;
+      }
+
+      const correctOptionIndexes = [...new Set(
+        correctOptionsRaw
+          .split(',')
+          .map((value) => Number(String(value || '').trim()))
+          .filter((value) => Number.isInteger(value) && value >= 1 && value <= 4)
+      )];
+
+      if (correctOptionIndexes.length === 0) {
+        validationErrors.push(`Row ${rowNumber}: correct_options must contain values from 1 to 4`);
+        return;
+      }
+
+      const useGeneralScoringRaw = getSpreadsheetValue(row, ['use_general_scoring']);
+      const useGeneralScoring = useGeneralScoringRaw
+        ? ['true', '1', 'yes', 'y'].includes(useGeneralScoringRaw.toLowerCase())
+        : true;
+
+      const rightMarksRaw = getSpreadsheetValue(row, ['right_marks']);
+      const negativeMarksRaw = getSpreadsheetValue(row, ['negative_marks']);
+
+      const rightMarks = rightMarksRaw === '' ? 1 : Number(rightMarksRaw);
+      const negativeMarks = negativeMarksRaw === '' ? 0 : Number(negativeMarksRaw);
+
+      if ((!useGeneralScoring) && (Number.isNaN(rightMarks) || Number.isNaN(negativeMarks))) {
+        validationErrors.push(`Row ${rowNumber}: right_marks and negative_marks must be valid numbers when use_general_scoring is false`);
+        return;
+      }
+
+      const partialMarks = [
+        getSpreadsheetValue(row, ['partial_1']),
+        getSpreadsheetValue(row, ['partial_2']),
+        getSpreadsheetValue(row, ['partial_3']),
+        getSpreadsheetValue(row, ['partial_4'])
+      ];
+
+      const options = [option1, option2, option3, option4].map((optionText, optionIndex) => {
+        const partialRaw = partialMarks[optionIndex];
+        const parsedPartial = partialRaw === '' ? '' : Number(partialRaw);
+
+        if (partialRaw !== '' && Number.isNaN(parsedPartial)) {
+          validationErrors.push(`Row ${rowNumber}: partial_${optionIndex + 1} must be a valid number if provided`);
+        }
+
+        return {
+          text: optionText,
+          isCorrect: correctOptionIndexes.includes(optionIndex + 1),
+          partialMarks: partialRaw === '' ? '' : String(parsedPartial)
+        };
+      });
+
+      if (validationErrors.length > 0) {
+        return;
+      }
+
+      parsedMcqQuestions.push({
+        question: questionText,
+        options,
+        useGeneralScoring,
+        rightMarks: useGeneralScoring ? '1' : String(rightMarks),
+        negativeMarks: useGeneralScoring ? '0' : String(negativeMarks)
+      });
+    });
+
+    if (validationErrors.length > 0) {
+      return res.status(400).json({
+        error: 'Invalid XLS content for question upload',
+        requiredColumns: ['question_type', 'mcq: question, option_1, option_2, option_3, option_4, correct_options', 'leetcode: leetcode_url'],
+        optionalColumns: ['use_general_scoring', 'right_marks', 'negative_marks', 'partial_1', 'partial_2', 'partial_3', 'partial_4', 'max_marks', 'max_testcases'],
+        details: validationErrors.slice(0, 20)
+      });
+    }
+
+    if (parsedMcqQuestions.length === 0 && parsedLeetcodeQuestions.length === 0) {
+      return res.status(400).json({
+        error: 'No valid MCQ or Leetcode rows found in uploaded file'
+      });
+    }
+
+    return res.status(200).json({
+      message: 'Question XLS parsed successfully',
+      totalQuestions: parsedMcqQuestions.length + parsedLeetcodeQuestions.length,
+      mcqQuestions: parsedMcqQuestions,
+      leetcodeQuestions: parsedLeetcodeQuestions
+    });
+  } catch (error) {
+    return res.status(400).json({
+      error: error?.message || 'Failed to process question XLS upload'
+    });
+  }
+});
+
+app.post('/api/tests/bulk-upload', ...requireTeacherOrAdminOrSudoer, handleXlsUpload, async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'Please upload an .xls file in the file field' });
+    }
+
+    const rows = parseXlsRowsFromFile(req.file);
+    const validationErrors = [];
+    const testsToCreate = [];
+    const testCodesInFile = new Set();
+
+    rows.forEach((rawRow, index) => {
+      const row = normalizeSpreadsheetRow(rawRow);
+      const rowNumber = index + 2;
+      const title = getSpreadsheetValue(row, ['title', 'name', 'test_title']);
+      const testCode = getSpreadsheetValue(row, ['test_code', 'testcode', 'code']);
+      const durationRaw = getSpreadsheetValue(row, ['duration', 'duration_minutes', 'test_duration']);
+      const attemptCountRaw = getSpreadsheetValue(row, ['attempt_count', 'attempts', 'attempt']);
+
+      if (!title || !testCode || !durationRaw) {
+        validationErrors.push(`Row ${rowNumber}: title, test_code and duration are required`);
+        return;
+      }
+
+      const duration = Number(durationRaw);
+      if (Number.isNaN(duration) || duration <= 0) {
+        validationErrors.push(`Row ${rowNumber}: duration must be a positive number`);
+        return;
+      }
+
+      const attemptCount = attemptCountRaw ? Number(attemptCountRaw) : 1;
+      if (!Number.isInteger(attemptCount) || attemptCount <= 0) {
+        validationErrors.push(`Row ${rowNumber}: attempt_count must be a positive integer`);
+        return;
+      }
+
+      const normalizedTestCode = String(testCode).trim();
+      if (testCodesInFile.has(normalizedTestCode)) {
+        validationErrors.push(`Row ${rowNumber}: duplicate test_code "${normalizedTestCode}" in uploaded file`);
+        return;
+      }
+
+      testCodesInFile.add(normalizedTestCode);
+
+      testsToCreate.push({
+        rowNumber,
+        title: String(title).trim(),
+        testCode: normalizedTestCode,
+        duration,
+        attemptCount
+      });
+    });
+
+    if (validationErrors.length > 0) {
+      return res.status(400).json({
+        error: 'Invalid XLS content for tests upload',
+        requiredColumns: ['title', 'test_code', 'duration'],
+        optionalColumns: ['attempt_count'],
+        details: validationErrors
+      });
+    }
+
+    let createdCount = 0;
+    let skippedCount = 0;
+
+    for (const testRow of testsToCreate) {
+      const existingTest = await dbGetAsync('SELECT id FROM tests WHERE test_code = ?', [testRow.testCode]);
+      if (existingTest) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const insertResult = await dbRunAsync(
+        `
+          INSERT INTO tests (
+            name,
+            type,
+            duration,
+            attempt_count,
+            extension_config,
+            created_by,
+            mcq_questions,
+            leetcode_questions,
+            test_code,
+            scoring_config
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        [
+          testRow.title,
+          'manual',
+          testRow.duration,
+          testRow.attemptCount,
+          JSON.stringify(defaultBulkTestConfiguration),
+          req.user.id,
+          JSON.stringify([]),
+          JSON.stringify([]),
+          testRow.testCode,
+          JSON.stringify({
+            mcqGeneral: { rightMarks: 1, negativeMarks: 0 }
+          })
+        ]
+      );
+
+      const testId = insertResult.lastID;
+      const testUrl = buildTestUrl(req, testId);
+
+      await dbRunAsync(
+        `
+          INSERT INTO test_codes (test_code, test_url)
+          VALUES (?, ?)
+          ON CONFLICT(test_code) DO UPDATE SET
+            test_url = excluded.test_url
+        `,
+        [testRow.testCode, testUrl]
+      );
+
+      createdCount += 1;
+    }
+
+    return res.status(201).json({
+      message: 'Test bulk upload processed successfully',
+      createdCount,
+      skippedCount,
+      totalRows: testsToCreate.length
+    });
+  } catch (error) {
+    return res.status(400).json({
+      error: error?.message || 'Failed to process tests bulk upload'
+    });
   }
 });
 
@@ -1640,19 +2349,45 @@ app.post('/api/test', authenticateToken, (req, res) => {
   }
 });
 
-app.get(['/download', '/api/extension/download'], (req, res) => {
+async function serveDownload(req, res) {
+  const filePath = EXTENSION_CRX_ZIP_PATH;
+  const downloadName = 'chrome-extension-crx.zip';
+  const missingError = 'chrome-extension-crx.zip not found in workspace root';
+
   try {
-    if (!fs.existsSync(EXTENSION_CRX_PATH)) {
-      return res.status(404).json({ error: 'chrome-extension.crx not found in workspace root' });
+    await ensureExtensionZipIsCurrent();
+
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: missingError });
     }
 
-    res.setHeader('Content-Type', 'application/x-chrome-extension');
-    return res.download(EXTENSION_CRX_PATH, 'chrome-extension.crx');
+    res.setHeader('Content-Type', 'application/zip');
+
+    return res.download(filePath, downloadName, (error) => {
+      if (!error) {
+        return;
+      }
+
+      console.error('❌ Error serving extension package:', error);
+
+      if (res.headersSent) {
+        return;
+      }
+
+      if (error.code === 'ENOENT') {
+        return res.status(404).json({ error: missingError });
+      }
+
+      return res.status(500).json({ error: 'Failed to download extension package' });
+    });
   } catch (error) {
-    console.error('❌ Error serving extension CRX:', error);
-    return res.status(500).json({ error: 'Failed to download extension CRX package' });
+    console.error('❌ Error preparing extension package for download:', error);
+    return res.status(500).json({ error: 'Failed to prepare extension package for download' });
   }
-});
+}
+
+app.get(['/download', '/api/extension/download'], serveDownload);
+app.get(['/download/zip', '/api/extension/download/zip'], serveDownload);
 
 app.get(['/enterprise/extension-updates.xml', '/api/extension/enterprise-updates.xml'], (req, res) => {
   try {
